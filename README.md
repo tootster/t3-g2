@@ -1,6 +1,6 @@
 # T3 Code G2
 
-Your [T3 Code](https://github.com/pingdotgg/t3code) agents on **Even Realities G2** glasses — live streaming threads, native 60 Hz News-style smooth scrolling, circular AI Usage Meters, inline dithered photos, full-screen monospace code & diff cards, push-to-talk voice replies, a Dashboard widget with glasses notifications, and optional **ContextOS** interruption gating.
+Your [T3 Code](https://github.com/pingdotgg/t3code) agents on **Even Realities G2** glasses — live streaming threads, native 60 Hz News-style smooth scrolling, circular AI Usage Meters, inline dithered photos, full-screen monospace code & diff cards, push-to-talk voice replies, a Dashboard widget with glasses notifications, and optional **[Even ContextOS](https://github.com/tootster/even-contextos)** interruption gating.
 
 > Enhanced fork of [xrehpicx/t3-g2](https://github.com/xrehpicx/t3-g2) (MIT). Runs directly as an Even Hub app on your phone and talks straight to your own T3 Code server — no third-party bridge, no cloud relay, and voice transcription runs on your own machine via T3's built-in voice model.
 
@@ -11,7 +11,7 @@ Your [T3 Code](https://github.com/pingdotgg/t3code) agents on **Even Realities G
 - **T3 Chat formatting parity on G2** — headings, bullets, `★ Insight` callouts, `<details>` blocks, LaTeX→Unicode math, PR badges, optical tables, **inline Atkinson-dithered photos**, and full-screen `544×208` **SF Mono code & diff cards** you can step through with `[CODE]` / `[DIFF]` / `[IMG]` inspection.
 - **Live streaming tail-follow & thread controls** — opening an active thread sticks cleanly to the latest output with smooth typewriter ticks and reasoning preview, model & Plan/PR badges in the header, and quick actions (`Stop agent` / `Force stop`, `Implement plan`, `Switch to Plan`, `Mark done`).
 - **Push-to-talk voice & hands-free mode** — hold the touchpad to speak, transcribe locally on your T3 server, cancel during the countdown, or switch to hands-free recording from the menu.
-- **Dashboard widget, glasses notifications & ContextOS integration** — optional lightweight adapter (`server/`) serves Even App 2.5.0 Dashboard widgets and glasses notifications, exposes a localhost-only summary (`GET /g2/summary`) for companion apps like **ContextOS**, and checks ContextOS's interruptibility policy (`GET /api/policy/interrupt`) before buzzing your glasses so agents never interrupt meetings or driving.
+- **Dashboard widget, glasses notifications & ContextOS integration** — optional lightweight adapter (`server/`) serves Even App 2.5.0 Dashboard widgets and glasses notifications, exposes a localhost-only summary (`GET /g2/summary`) for companion apps like **[Even ContextOS](https://github.com/tootster/even-contextos)**, and checks ContextOS's interruptibility policy (`GET /api/policy/interrupt`) before buzzing your glasses so agents never interrupt meetings or driving.
 
 | **AI Usage Meter & 7-Day Spend** | **News-Style Thread & Inline Photo** | **Even-OS Dashboard** |
 |---|---|---|
@@ -81,7 +81,7 @@ If you run T3 behind your **own custom domain** (e.g. `https://t3.example.com`) 
 
 ## ContextOS integration
 
-T3 Code G2 works completely standalone, and automatically cooperates with **ContextOS** (or any compatible local companion service on the same machine) when both run locally:
+T3 Code G2 works completely standalone, and automatically cooperates with **[Even ContextOS](https://github.com/tootster/even-contextos)** (or any compatible local companion service implementing the [open integration spec](https://github.com/tootster/even-contextos/blob/main/docs/INTEGRATION_SPEC.md)) when both run on the same machine:
 
 - **Shared live summary (read-only, localhost-only):**
   `GET http://127.0.0.1:8796/g2/summary` returns `{ ask, run, fresh, failed, line, needs: [{ title, wants }], usage, asOf }`. Only `127.0.0.1` and `::1` may call it — requests via a reverse proxy always receive `403`. ContextOS uses this to show `"T3: ★ 2 need you"` in its ambient Dashboard card and feed active coding sessions into its focus model.
