@@ -18,7 +18,7 @@ import type { Machine, OpenThread } from '../t3/machine'
 import { isAsking, isBusy } from '../t3/pinned'
 import type { PinnedThread } from '../t3/types'
 import { ago, clock } from '../time'
-import { clipWidth, fitBytes, fitWidth, textWidth, wrapWidth } from './font'
+import { byteLength, clipWidth, fitBytes, fitWidth, textWidth, wrapWidth } from './font'
 import { chunkG2Lines, formatG2Markdown } from './g2text'
 import {
   dashboardHeroSignature, renderDashboardHero, renderUsageHero, usageHeroSignature,
@@ -30,7 +30,7 @@ import {
 } from './richRender'
 import {
   alignRight, answerListItems, approvalView, articleChunks, attentionFirst, CLOCK_W, CONTENT_W, DONE_KEY, formatClock,
-  FULL_W, headerSide, levelGlyph, LIST_ITEM_W, LIST_PITCH, listDetail, listWindow, MARGIN_X, MAX_TEXT_BYTES, MORE_KEY,
+  FULL_W, headerSide, levelGlyph, LIST_ITEM_W, LIST_PITCH, listDetail, listWindow, MARGIN_X, MAX_TEXT_BYTES, MAX_UPGRADE_BYTES, MORE_KEY,
   NEW_ITEM, NEW_KEY, questionView, rowY, rowsH, SCROLL_TEXT_W, SEP_KEY, spinner, tailFollowText, threadItem,
   threadItems, threadMetaLine, TITLE_SIDE_W, titleBadge, type AnswerView, type ListItem,
 } from './screens'
@@ -86,14 +86,16 @@ const C = {
   head: [1, 'head'], side: [2, 'side'], status: [3, 'status'], body: [4, 'body'], dim: [5, 'dim'], selected: [6, 'selected'], input: [7, 'input'], prompt: [8, 'prompt'], thumb: [9, 'thumb'], clock: [10, 'clock'],
 } as const
 
-const MAX_CONTAINERS = 8
+const MAX_CONTAINERS = 12
+const MAX_TEXT_CONTAINERS = 8
 const SHED_ORDER: Slot[] = ['thumb', 'clock', 'dim']
 const IMAGE_ID = 11
 const IMAGE_NAME = 'image'
 const LIST_ID = 12
 const LIST_NAME = 'list'
 
-export const menuLabel = (name: string) => fitBytes(name.replace(/\s+/g, ' ').trim() || '·', 32)
+/** Menu item labels stay within 31 UTF-8 bytes (compatible with both consumer <=32B and Enterprise <=31B). */
+export const menuLabel = (name: string) => fitBytes(name.replace(/\s+/g, ' ').trim() || '·', 31)
 
 const PAGE_CHANGE = 'This is about the page you keep for my glasses: reply with the whole updated page.'
 const ARM_MS = 6_000
@@ -321,7 +323,7 @@ export class GlassesController {
     const imageList = images ?? []
     const list = typeof capture === 'object' ? capture : undefined
     const reserved = imageList.length + (list ? 1 : 0) + (capture ? 0 : 1)
-    const room = Math.max(1, MAX_CONTAINERS - reserved)
+    const room = Math.max(1, Math.min(MAX_CONTAINERS - reserved, MAX_TEXT_CONTAINERS - (capture ? 0 : 1)))
     const boxes = [...nextBoxes]
     for (const slot of SHED_ORDER) {
       if (boxes.length <= room) break
@@ -345,17 +347,18 @@ export class GlassesController {
       if (!frame) return
       this.latest = null
       const { layout, boxes, menu, images = [], capture } = frame
-      const textOf = (box: Box) => fitBytes(box.text || ' ', MAX_TEXT_BYTES)
+      const fullTextOf = (box: Box) => fitBytes(box.text || ' ', MAX_UPGRADE_BYTES)
+      const initTextOf = (box: Box) => fitBytes(fullTextOf(box), MAX_TEXT_BYTES)
 
       if (layout === this.layout && this.created) {
         for (const box of boxes) {
-          const text = textOf(box)
+          const text = fullTextOf(box)
           if (this.sent.get(box.slot) === text && this.bright.get(box.slot) === box.brightness) continue
           this.sent.set(box.slot, text)
           this.bright.set(box.slot, box.brightness)
           const [id, name] = C[box.slot]
           await this.bridge.textContainerUpgrade(new this.sdk.TextContainerUpgrade({
-            containerID: id, containerName: name, content: text, textColor: box.brightness,
+            containerID: id, containerName: name, contentOffset: 0, contentLength: byteLength(text), content: text, textColor: box.brightness,
           })).catch(() => false)
         }
         // Push only changed optical tiles, serialized over BLE.
@@ -378,14 +381,17 @@ export class GlassesController {
         xPosition: 0, yPosition: 0, width: FULL_W, height: 288, containerID: C.input[0], containerName: C.input[1],
         content: ' ', isEventCapture: 1, paddingLength: 0, borderWidth: 0,
       })]
+      const upgrades: Array<{ box: Box; full: string }> = []
       const textObject = [...input, ...boxes.map(box => {
         const [id, name] = C[box.slot]
-        const text = textOf(box)
-        this.sent.set(box.slot, text)
+        const full = fullTextOf(box)
+        const init = initTextOf(box)
+        this.sent.set(box.slot, init)
         this.bright.set(box.slot, box.brightness)
+        if (full !== init) upgrades.push({ box, full })
         return new this.sdk.TextContainerProperty({
           xPosition: box.x, yPosition: box.y, width: box.w, height: box.h,
-          containerID: id, containerName: name, content: text, textColor: box.brightness,
+          containerID: id, containerName: name, content: init, textColor: box.brightness,
           isEventCapture: box.slot === capture ? 1 : 0,
           paddingLength: box.paddingLength ?? 0,
           borderWidth: box.borderWidth ?? 0,
@@ -430,6 +436,15 @@ export class GlassesController {
         shown = false
       }
       if (!shown) { this.layout = ''; return }
+
+      // Upgrade any long scrolling text container (>999B create cap, up to 1,999B) right after page creation.
+      for (const { box, full } of upgrades) {
+        const [id, name] = C[box.slot]
+        const ok = await this.bridge.textContainerUpgrade(new this.sdk.TextContainerUpgrade({
+          containerID: id, containerName: name, contentOffset: 0, contentLength: byteLength(full), content: full, textColor: box.brightness,
+        })).catch(() => false)
+        if (ok) this.sent.set(box.slot, full)
+      }
 
       if (images.length) {
         // Hardware-verified BLE pacing: wait >= 75 ms after rebuildPageContainer before pushing images.
@@ -958,7 +973,7 @@ export class GlassesController {
     const status = (part: string) => this.recorder.busy || this.sending ? this.statusRow(busy)
       : busy ? { text: `${spinner(this.tick)} updating${step ? ` · ${step.label}` : '…'}`, brightness: MID }
       : this.pageNotice([part, updated, 'hold: change this page'].filter(Boolean).join(' · '))
-    const chunks = body.length ? chunkG2Lines(body, MAX_TEXT_BYTES) : [!this.pageLive.sequence && !reply ? 'Loading…' : 'Nothing here yet. Hold to say what this page should show.']
+    const chunks = body.length ? chunkG2Lines(body, MAX_UPGRADE_BYTES) : [!this.pageLive.sequence && !reply ? 'Loading…' : 'Nothing here yet. Hold to say what this page should show.']
     const key = hashText(chunks.join('\n'))
     if (this.pageChunks.key !== key) this.pageChunks = { key, chunks, at: 0 }
     const { at } = this.pageChunks

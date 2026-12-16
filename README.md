@@ -123,6 +123,13 @@ Four clean Even-native tabs:
 |---|---|---|---|
 | ![Phone Threads tab with circular AI Usage rings](assets/screenshots/phone-threads.png) | ![Phone Glasses tab](assets/screenshots/phone-glasses.png) | ![Phone Voice tab](assets/screenshots/phone-voice.png) | ![Phone Machines tab with Custom servers and integrations](assets/screenshots/phone-machines.png) |
 
+## Enterprise SDK (optional thin iOS host — zero duplicate codebase)
+
+If you have Even Realities **Enterprise SDK** access (`EvenDevicesSDK 0.1.0-beta.17`), you don't need to rewrite or maintain a second native app:
+
+- `src/enterpriseBridge.ts` auto-detects an injected native Enterprise host (`window.__evenEnterpriseHost`) and maps the exact same `t3-g2` app onto `EvenDevicesSDK` (up to 12 containers, 1,999-byte `updateText`, zero network whitelist limits, direct 16 kHz PCM16 mic, and 1-tap switching alongside [Even ContextOS](https://github.com/tootster/even-contextos)).
+- See [`ios-enterprise-host/`](ios-enterprise-host/README.md) for the ~300-line write-once SwiftUI `WKWebView` wrapper.
+
 ## Develop
 
 ```sh

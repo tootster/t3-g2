@@ -25,6 +25,8 @@ export const ROWS = 10
 export const SCROLL_TEXT_W = CONTENT_W - 44 // 500
 /** The most a text container takes in one write (bytes, not characters). */
 export const MAX_TEXT_BYTES = 999
+/** Even G2 firmware allows up to 1,999 UTF-8 bytes via `textContainerUpgrade` / `updateText` (2x create/rebuild). */
+export const MAX_UPGRADE_BYTES = 1999
 
 /** Thread screen: title row, status row, rounded reading card. */
 export const THREAD_BODY_ROWS = ROWS - 2
@@ -373,7 +375,7 @@ export function historyLines(
   return lines
 }
 
-/** Splits News-formatted thread lines into 999-byte native scroll chunks. */
+/** Splits News-formatted thread lines into 1,999-byte native scroll chunks (upgraded post-create). */
 export function articleChunks(
   messages: Said[],
   widthPx = SCROLL_TEXT_W,
@@ -383,7 +385,7 @@ export function articleChunks(
   extras?: ArticleExtras,
 ): string[] {
   const lines = historyLines(messages, widthPx, senderName, finished, metaLine, extras)
-  return lines.length ? chunkG2Lines(lines, MAX_TEXT_BYTES) : []
+  return lines.length ? chunkG2Lines(lines, MAX_UPGRADE_BYTES) : []
 }
 
 /**

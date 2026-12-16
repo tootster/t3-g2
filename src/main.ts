@@ -10,15 +10,13 @@ const { createElement } = await import('react')
 const { createRoot } = await import('react-dom/client')
 const { App } = await import('./phone/App')
 const { bridgeStore, browserStore } = await import('./store')
+const { resolveBridge } = await import('./enterpriseBridge')
 const { GlassesController } = await import('./glasses/controller')
 
 const root = document.querySelector<HTMLElement>('#app')!
 
-// The bridge only resolves inside the Even app or simulator; fall back to the browser for plain dev.
-const bridge = await Promise.race([
-  sdk.waitForEvenAppBridge().catch(() => null),
-  new Promise<null>(resolve => setTimeout(() => resolve(null), 2500)),
-])
+// Uses an injected native Enterprise host when present, or Even Hub's bridge in the Even app/simulator.
+const bridge = await resolveBridge(sdk, 2500)
 const store = bridge ? bridgeStore(bridge) : browserStore
 const fleet = new Fleet(net, store, 'T3 Code G2')
 
