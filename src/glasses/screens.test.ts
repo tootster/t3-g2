@@ -174,6 +174,28 @@ describe('reading back', () => {
     const lines = historyLines([msg('user', 'first ask'), msg('assistant', 'first answer'), msg('user', 'second ask'), msg('assistant', 'second answer', true)])
     expect(lines).toEqual(['› second ask', '', 'second answer…', '', RULE, '', '› first ask', '', 'first answer'])
   })
+  it('puts the newest reply first and renders framed code blocks and file diffs inline below it', () => {
+    const lines = historyLines(
+      [msg('user', 'Fix checkout'), msg('assistant', 'Fixed the race:\n\n```ts\nconst ok = true\n```')],
+      500,
+      undefined,
+      false,
+      'Opus 5.5 · #482 √',
+      {
+        diffs: [{ id: 'd1', fileName: 'tests/checkout.spec.ts', additions: 1, deletions: 1, diff: '- old()\n+ next()' }],
+        todos: [{ text: 'Verify CI', status: 'running' }],
+      },
+    )
+    expect(lines[0]).toBe('OPUS 5.5 · #482 √')
+    const replyAt = lines.findIndex(l => l.includes('Fixed the race:'))
+    const codeAt = lines.findIndex(l => l.startsWith('╭─ TS '))
+    const diffAt = lines.findIndex(l => l.startsWith('╭─ DIFF · checkout.spec.ts'))
+    const planAt = lines.findIndex(l => l.startsWith('PLAN 0/1'))
+    expect(replyAt).toBeGreaterThan(0)
+    expect(codeAt).toBeGreaterThan(replyAt)
+    expect(diffAt).toBeGreaterThan(codeAt)
+    expect(planAt).toBeGreaterThan(diffAt)
+  })
   it('shows other agents\' messages wrapped cleanly', () => {
     const long = 'word '.repeat(60)
     const lines = historyLines([{ ...msg('user', long), createdBy: 'agent', senderThreadId: 't9' }], 400, () => 'Gate')

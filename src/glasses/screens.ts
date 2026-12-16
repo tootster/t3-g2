@@ -302,29 +302,15 @@ export function historyLines(
     lines.push('')
   }
   if (extras?.plan?.markdown) {
-    const dash = Math.max(3, Math.floor((widthPx * 0.72 - textWidth('╭─ PROPOSED PLAN ')) / charWidth('─')))
+    const dash = Math.max(3, Math.floor((widthPx * 0.86 - textWidth('╭─ PROPOSED PLAN ')) / charWidth('─')))
     lines.push(`╭─ PROPOSED PLAN ${'─'.repeat(dash)}`)
     lines.push(...formatG2Markdown(extras.plan.markdown, widthPx))
     lines.push('')
   }
-  if (extras?.diffs?.length) {
-    const add = extras.diffs.reduce((s, d) => s + d.additions, 0)
-    const del = extras.diffs.reduce((s, d) => s + d.deletions, 0)
-    const n = extras.diffs.length
-    lines.push(truncateWord(`● ${n} ${n === 1 ? 'file' : 'files'} changed · +${add} -${del}`, widthPx))
-    lines.push('')
-  }
-  if (extras?.todos?.length && extras.todos.some(s => s.status !== 'completed')) {
-    const done = extras.todos.filter(s => s.status === 'completed').length
-    lines.push(`PLAN ${done}/${extras.todos.length}`)
-    for (const s of extras.todos.slice(0, 5)) {
-      const mark = s.status === 'completed' ? '■' : s.status === 'running' ? '▶' : '□'
-      lines.push(truncateWord(`${mark} ${s.text}`, widthPx))
-    }
-    lines.push('')
-  }
+
+  const ordered = turns.reverse()
   const headerLen = lines.length
-  for (const turn of turns.reverse()) {
+  ordered.forEach((turn, turnIdx) => {
     if (lines.length > headerLen) lines.push('', RULE, '')
     if (turn.opener) {
       const raw = turn.opener.text.startsWith(VOICE_PREFIX) ? '(voice message)' : inlineMarkdown(turn.opener.text.replace(/\s+/g, ' '), widthPx)
@@ -344,8 +330,44 @@ export function historyLines(
       if (reply.streaming && body.length) body[body.length - 1] = `${body.at(-1) ?? ''}…`
       lines.push(...body)
       const imgAtts = (reply.attachments ?? []).filter(a => a.type === 'image')
-      for (const att of imgAtts) lines.push(truncateWord(`[Photo: ${att.name || 'image'}]`, widthPx))
+      for (const att of imgAtts) lines.push(truncateWord(`[Photo: ${att.name || 'image'} · tap for HD]`, widthPx))
     })
+
+    // Place inline diffs & active plan checklist cleanly right below the latest reply so the main
+    // text opens immediately at the top of the full-screen reader, and diffs read inline as you scroll.
+    if (turnIdx === 0) {
+      if (extras?.diffs?.length) {
+        const add = extras.diffs.reduce((s, d) => s + d.additions, 0)
+        const del = extras.diffs.reduce((s, d) => s + d.deletions, 0)
+        const n = extras.diffs.length
+        lines.push('', truncateWord(`● ${n} ${n === 1 ? 'file' : 'files'} changed · +${add} -${del}`, widthPx))
+        for (const d of extras.diffs.slice(0, 2)) {
+          if (!d.diff.trim()) continue
+          const file = d.fileName.split('/').slice(-1)[0] || d.fileName
+          const hunk = d.diff.split('\n').filter(l => l.trim() && !l.startsWith('diff --git') && !l.startsWith('index ')).slice(0, 10)
+          if (hunk.length) {
+            lines.push(...formatG2Markdown(['```diff title="' + `${file} +${d.additions} -${d.deletions}` + '"', ...hunk, '```'].join('\n'), widthPx))
+          }
+        }
+      }
+      if (extras?.todos?.length && extras.todos.some(s => s.status !== 'completed')) {
+        const done = extras.todos.filter(s => s.status === 'completed').length
+        lines.push('', `PLAN ${done}/${extras.todos.length}`)
+        for (const s of extras.todos.slice(0, 5)) {
+          const mark = s.status === 'completed' ? '■' : s.status === 'running' ? '▶' : '□'
+          lines.push(truncateWord(`${mark} ${s.text}`, widthPx))
+        }
+      }
+    }
+  })
+
+  if (!ordered.length && extras?.todos?.length && extras.todos.some(s => s.status !== 'completed')) {
+    const done = extras.todos.filter(s => s.status === 'completed').length
+    lines.push(`PLAN ${done}/${extras.todos.length}`)
+    for (const s of extras.todos.slice(0, 5)) {
+      const mark = s.status === 'completed' ? '■' : s.status === 'running' ? '▶' : '□'
+      lines.push(truncateWord(`${mark} ${s.text}`, widthPx))
+    }
   }
   if (finished && lines.length) lines.push('', END_LINE)
   return lines

@@ -339,8 +339,8 @@ export function formatG2Markdown(md: string, maxPx: number): string[] {
         // Sleek open-right rounded code box: `╭─ TS · file.ts ───` / `│ code` / `╰─────────────`
         const tag = (b.lang || 'CODE').toUpperCase().slice(0, 8)
         const label = b.title ? `${tag} · ${b.title.split('/').slice(-1)[0]}` : tag
-        const prefixTop = `╭─ ${truncateWord(label, maxPx * 0.55)} `
-        const topDash = Math.max(2, Math.floor((maxPx * 0.72 - textWidth(prefixTop)) / charWidth('─')))
+        const prefixTop = `╭─ ${truncateWord(label, maxPx * 0.62)} `
+        const topDash = Math.max(2, Math.floor((maxPx * 0.86 - textWidth(prefixTop)) / charWidth('─')))
         out.push(`${prefixTop}${'─'.repeat(topDash)}`)
         for (const raw of b.lines) {
           const l = cleanGlyphs(raw.replace(/\t/g, '  ')).replace(/\s+$/, '')
@@ -349,7 +349,7 @@ export function formatG2Markdown(md: string, maxPx: number): string[] {
           const indent = '│ ' + ' '.repeat(Math.min(8, lead * 2))
           out.push(...wrapCode(l.trim(), maxPx, indent, indent + '  '))
         }
-        const botDash = Math.max(5, Math.floor((maxPx * 0.72 - charWidth('╰')) / charWidth('─')))
+        const botDash = Math.max(5, Math.floor((maxPx * 0.86 - charWidth('╰')) / charWidth('─')))
         out.push(`╰${'─'.repeat(botDash)}`)
         break
       }

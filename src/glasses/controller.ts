@@ -77,6 +77,7 @@ const MENU_PAGE = 20
 const MENU_QUICK = 40
 const MENU_TOGGLE_PLAN = 50
 const MENU_SETTLE = 51
+const MENU_SPLIT_VIEW = 52
 const ALERT_MS = 8_000
 const ROWS_TOTAL = 10
 const PAGE_ROWS = ROWS_TOTAL - 2
@@ -188,6 +189,7 @@ export class GlassesController {
   /** Full-Screen HD optical deck (photos, separate-font monospace code boxes, diffs, tables). */
   private richCards: RichCard[] = []
   private richIndex = 0
+  private splitView = false
   private stopRequested = false
   private recorder: Recorder
   private sending: 'transcribing' | 'sending' | null = null
@@ -1045,6 +1047,7 @@ export class GlassesController {
     this.richIndex = 0
     this.followTail = Boolean(opts.follow)
     this.revealChars = 0
+    this.splitView = false
     this.stopRequested = false
     this.notice = ''
     this.markSeen(thread)
@@ -1242,7 +1245,7 @@ export class GlassesController {
 
     this.richCards = loading ? [] : extractRichCards(this.live.messages, this.live.diffs ?? [])
     const inlineVis = !this.followTail && !loading ? inlineVisualOf(this.richCards) : null
-    const inlineTiles = inlineVis
+    const inlineTiles = this.splitView && inlineVis
       ? this.heroTiles(`inline:${keyOf(thread)}`, `inline:${inlineVis.id}:${this.richCards.length}`, async () => {
         const src = await this.resolveVisualSrc(inlineVis)
         if (!src) return []
@@ -1256,7 +1259,7 @@ export class GlassesController {
       })
       : []
 
-    const hasInline = inlineTiles.length > 0 && !this.followTail
+    const hasInline = this.splitView && inlineTiles.length > 0 && !this.followTail
     const bodyW = hasInline ? SPLIT_BODY_W : CONTENT_W
     const textW = hasInline ? SPLIT_TEXT_W : SCROLL_TEXT_W
     // Avoid duplicating the model name inside the scrolling body when the split Model Card already displays it.
@@ -1297,6 +1300,7 @@ export class GlassesController {
       ...(busy ? [[MENU_STOP_TURN, this.stopRequested ? 'Force stop' : 'Stop agent'] as [number, string]] : []),
       ...(!busy && this.live.plan?.planId ? [[MENU_IMPLEMENT_PLAN, 'Implement plan'] as [number, string]] : []),
       ...(this.richCards.length ? [[MENU_RICH_VIEW, 'HD code & media'] as [number, string]] : []),
+      ...(inlineVis ? [[MENU_SPLIT_VIEW, this.splitView ? 'Full-screen text' : 'Side preview'] as [number, string]] : []),
       ...(busy && !this.followTail ? [[MENU_FOLLOW_TAIL, 'Follow live bottom'] as [number, string]] : []),
       [MENU_TOGGLE_PLAN, inPlan ? 'Exit Plan mode' : 'Switch to Plan'],
       ...(!busy ? [[MENU_SETTLE, 'Mark done'] as [number, string]] : []),
@@ -1970,6 +1974,11 @@ export class GlassesController {
         void this.decideDashboard(item === MENU_ALLOW ? 'allow' : 'deny')
       } else if (item === MENU_RICH_VIEW) {
         this.openRich(0)
+      } else if (item === MENU_SPLIT_VIEW) {
+        this.splitView = !this.splitView
+        this.article = null
+        this.rewrite('body')
+        void this.renderThread()
       } else if (item === MENU_FOLLOW_TAIL) {
         this.followTail = true
         this.revealChars = Math.max(0, this.latestReplyText().length - 64)

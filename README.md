@@ -13,25 +13,25 @@ Your [T3 Code](https://github.com/pingdotgg/t3code) agents on **Even Realities G
 - **Push-to-talk voice & hands-free mode** — hold the touchpad to speak, transcribe locally on your T3 server, cancel during the countdown, or switch to hands-free recording from the menu.
 - **Dashboard widget, glasses notifications & ContextOS integration** — optional lightweight adapter (`server/`) serves Even App 2.5.0 Dashboard widgets and glasses notifications, exposes a localhost-only summary (`GET /g2/summary`) for companion apps like **[Even ContextOS](https://github.com/tootster/even-contextos)**, and checks ContextOS's interruptibility policy (`GET /api/policy/interrupt`) before buzzing your glasses so agents never interrupt meetings or driving.
 
-| **AI Usage Meter & 7-Day Spend** | **News-Style Thread & Inline Photo** | **Even-OS Dashboard** |
+| **AI Usage Meter & 7-Day Spend** | **Full-Screen News-Style Thread** | **Even-OS Dashboard** |
 |---|---|---|
-| ![Circular AI Usage Meter rings and 7-day spend bar chart](assets/screenshots/usage.png) | ![News-style smooth thread with inline photo and model badge](assets/screenshots/thread.png) | ![Even-OS Dashboard with rounded glance cards and mini rings](assets/screenshots/dashboard.png) |
+| ![Circular AI Usage Meter rings and 7-day spend bar chart](assets/screenshots/usage.png) | ![Full-screen News-style smooth thread reader](assets/screenshots/thread.png) | ![Even-OS Dashboard with rounded glance cards and mini rings](assets/screenshots/dashboard.png) |
 
-### Full-screen code, diffs, photos & smooth scrolling
+### Inline code & full-screen HD cards (1 tap)
 
-| **SF Mono Git Diff Card** | **SF Mono Syntax Code Card** | **Inline Dithered Photo** |
+| **Inline Framed Code Box** | **SF Mono Git Diff Card (HD)** | **SF Mono Syntax Code Card (HD)** |
 |---|---|---|
-| ![Full-screen SF Mono git diff card](assets/screenshots/diff.png) | ![Full-screen SF Mono syntax-highlighted code card](assets/screenshots/code.png) | ![Full-screen Atkinson-dithered inline photo](assets/screenshots/photo.png) |
-| **Optical Data Table** | **60 Hz Smooth News Scrolling** | **Pinned Threads List** |
-| ![Optical data table card](assets/screenshots/table.png) | ![Smooth 60 Hz News-style thread scrolling](assets/screenshots/thread-scroll.gif) | ![Pinned threads native smooth list](assets/screenshots/list.png) |
+| ![Inline framed code box inside the full-screen scrolling thread](assets/screenshots/thread-inline-code.png) | ![Full-screen SF Mono git diff card](assets/screenshots/diff.png) | ![Full-screen SF Mono syntax-highlighted code card](assets/screenshots/code.png) |
+| **Inline Dithered Photo (HD)** | **Optical Data Table (HD)** | **60 Hz Smooth News Scrolling** |
+| ![Full-screen Atkinson-dithered inline photo](assets/screenshots/photo.png) | ![Optical data table card](assets/screenshots/table.png) | ![Smooth 60 Hz News-style thread scrolling](assets/screenshots/thread-scroll.gif) |
 
-### Approvals, questions, accounts, tasks & custom pages
+### Pinned list, approvals, questions, accounts, tasks & custom pages
 
-| **Command Approval** | **Multi-Choice Question** | **Per-Account Limits** |
+| **Pinned Threads List** | **Command Approval** | **Multi-Choice Question** |
 |---|---|---|
-| ![Command approval card with Allow and Deny options](assets/screenshots/approval.png) | ![Multi-choice question with voice answer support](assets/screenshots/question.png) | ![Provider account breakdown with reset timers](assets/screenshots/usage-accounts.png) |
-| **Scheduled Tasks** | **Custom Thread Page + SVG Chart** | |
-| ![Scheduled tasks screen](assets/screenshots/tasks.png) | ![Custom thread page with inline SVG chart](assets/screenshots/page.png) | |
+| ![Pinned threads native smooth list](assets/screenshots/list.png) | ![Command approval card with Allow and Deny options](assets/screenshots/approval.png) | ![Multi-choice question with voice answer support](assets/screenshots/question.png) |
+| **Per-Account Limits** | **Scheduled Tasks** | **Custom Thread Page + SVG Chart** |
+| ![Provider account breakdown with reset timers](assets/screenshots/usage-accounts.png) | ![Scheduled tasks screen](assets/screenshots/tasks.png) | ![Custom thread page with inline SVG chart](assets/screenshots/page.png) |
 
 ## Quick start (Even Hub Marketplace + Tailscale)
 
@@ -96,7 +96,7 @@ T3 Code G2 works completely standalone, and automatically cooperates with **[Eve
 Tap, then hold, opens the glasses menu to switch pages; double tap returns to your start page (and exits from the root page).
 
 - **Pinned / Chats**: native smooth-scrolling lists sorted by urgency (`★` needs you, `▶` running, `●` new reply, `■` failed).
-- **Thread**: smooth News-style article reader starting at the latest reply, with live tail-follow while generating, model/Plan/PR badges, inline dithered photos, and full-screen `SF Mono` code/diff cards. Hold to record a voice reply; tap-then-hold for quick replies and thread controls (`Stop agent`, `Implement plan`, `Switch to Plan`, `Mark done`).
+- **Thread**: full-screen 60 Hz smooth News-style article reader starting at the latest reply, with inline framed code blocks, inline diffs, live tail-follow while generating, and model/Plan/PR badges. Tap to step through full-screen `544×208` HD cards (`SF Mono` code/diffs, dithered photos, optical tables), or toggle optional **Side preview** from the menu. Hold to record a voice reply; tap-then-hold for quick replies and thread controls (`Stop agent`, `Implement plan`, `Switch to Plan`, `Mark done`).
 - **Dashboard**: compact hero summary, what needs you (tap twice to approve, or open questions), running agents, host CPU/memory, today's spend, and jump to Usage.
 - **Usage**: concentric circular AI Usage Meter rings + 7-day daily spend bar graph, provider drill-down with per-account limits and reset credits, and top models.
 - **Tasks**: T3 scheduled tasks — tap twice to run now, or pause/resume from the menu.
