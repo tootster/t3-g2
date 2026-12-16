@@ -13,13 +13,25 @@ Your [T3 Code](https://github.com/pingdotgg/t3code) agents on **Even Realities G
 - **Push-to-talk voice & hands-free mode** — hold the touchpad to speak, transcribe locally on your T3 server, cancel during the countdown, or switch to hands-free recording from the menu.
 - **Dashboard widget, glasses notifications & ContextOS integration** — optional lightweight adapter (`server/`) serves Even App 2.5.0 Dashboard widgets and glasses notifications, exposes a localhost-only summary (`GET /g2/summary`) for companion apps like **ContextOS**, and checks ContextOS's interruptibility policy (`GET /api/policy/interrupt`) before buzzing your glasses so agents never interrupt meetings or driving.
 
-| Pinned threads | A thread, live | Answering a question |
+| **AI Usage Meter & 7-Day Spend** | **News-Style Thread & Inline Photo** | **Even-OS Dashboard** |
 |---|---|---|
-| ![Pinned threads](assets/screenshots/list.png) | ![A running thread](assets/screenshots/thread.png) | ![A question](assets/screenshots/question.png) |
-| **Dashboard** | **Usage across accounts** | **Each account** |
-| ![Dashboard](assets/screenshots/dashboard.png) | ![Usage](assets/screenshots/usage.png) | ![Accounts](assets/screenshots/usage-accounts.png) |
-| **A page made by a thread, with a chart** | **Scheduled tasks** | |
-| ![A thread page](assets/screenshots/page.png) | ![Tasks](assets/screenshots/tasks.png) | |
+| ![Circular AI Usage Meter rings and 7-day spend bar chart](assets/screenshots/usage.png) | ![News-style smooth thread with inline photo and model badge](assets/screenshots/thread.png) | ![Even-OS Dashboard with rounded glance cards and mini rings](assets/screenshots/dashboard.png) |
+
+### Full-screen code, diffs, photos & smooth scrolling
+
+| **SF Mono Git Diff Card** | **SF Mono Syntax Code Card** | **Inline Dithered Photo** |
+|---|---|---|
+| ![Full-screen SF Mono git diff card](assets/screenshots/diff.png) | ![Full-screen SF Mono syntax-highlighted code card](assets/screenshots/code.png) | ![Full-screen Atkinson-dithered inline photo](assets/screenshots/photo.png) |
+| **Optical Data Table** | **60 Hz Smooth News Scrolling** | **Pinned Threads List** |
+| ![Optical data table card](assets/screenshots/table.png) | ![Smooth 60 Hz News-style thread scrolling](assets/screenshots/thread-scroll.gif) | ![Pinned threads native smooth list](assets/screenshots/list.png) |
+
+### Approvals, questions, accounts, tasks & custom pages
+
+| **Command Approval** | **Multi-Choice Question** | **Per-Account Limits** |
+|---|---|---|
+| ![Command approval card with Allow and Deny options](assets/screenshots/approval.png) | ![Multi-choice question with voice answer support](assets/screenshots/question.png) | ![Provider account breakdown with reset timers](assets/screenshots/usage-accounts.png) |
+| **Scheduled Tasks** | **Custom Thread Page + SVG Chart** | |
+| ![Scheduled tasks screen](assets/screenshots/tasks.png) | ![Custom thread page with inline SVG chart](assets/screenshots/page.png) | |
 
 ## Quick start (Even Hub Marketplace + Tailscale)
 
@@ -106,6 +118,10 @@ Four clean Even-native tabs:
 - **Glasses** — enabled pages, start page, custom thread pages, display density & clock, alerts, limit warnings, and daily spend budget.
 - **Voice** — cancel countdown, quick replies, and defaults for new threads.
 - **Machines** — paired machines, connection diagnostics, nearby discovery, pairing form, and **Custom servers & integrations** (custom server addresses & widget adapter URL).
+
+| **Threads & AI Usage Rings** | **Glasses Settings** | **Voice & Quick Replies** | **Machines & Custom Config** |
+|---|---|---|---|
+| ![Phone Threads tab with circular AI Usage rings](assets/screenshots/phone-threads.png) | ![Phone Glasses tab](assets/screenshots/phone-glasses.png) | ![Phone Voice tab](assets/screenshots/phone-voice.png) | ![Phone Machines tab with Custom servers and integrations](assets/screenshots/phone-machines.png) |
 
 ## Develop
 
