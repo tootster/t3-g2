@@ -1,7 +1,7 @@
 {
   "name": "t3-code-g2",
   "private": true,
-  "version": "0.1.29",
+  "version": "1.0.2",
   "type": "module",
   "scripts": {
     "dev": "vite --mode personal",
@@ -11,10 +11,13 @@
     "simulate": "evenhub-simulator http://localhost:5173",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "pack:personal": "tsc --noEmit && vite build --mode personal && node scripts/pack.mjs --personal"
+    "build:adapter": "esbuild server/main.ts --bundle --platform=node --format=esm --target=node22 --log-level=warning --outfile=dist-server/t3-g2-adapter.mjs",
+    "pack:personal": "tsc --noEmit && vite build --mode personal && node scripts/pack.mjs --personal",
+    "pack:custom": "tsc --noEmit && vite build --mode personal && node scripts/pack.mjs --custom"
   },
   "dependencies": {
     "@evenrealities/even_hub_sdk": "^0.0.16",
+    "@evenrealities/pretext": "0.1.4",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "even-toolkit": "^1.7.7",
@@ -24,7 +27,7 @@
     "tailwind-merge": "^3.7.0"
   },
   "devDependencies": {
-    "@evenrealities/evenhub-cli": "^0.2.0",
+    "@evenrealities/evenhub-cli": "^0.3.1",
     "@evenrealities/evenhub-simulator": "^0.9.5",
     "@tailwindcss/vite": "^4.3.3",
     "@types/node": "^24.19.2",

@@ -1,6 +1,6 @@
 import type { Net } from './net'
 import { DEFAULT_SETTINGS, loadSettings, normalizePages, pagePrompt, saveSettings, UPDATE_RULE, threadPageId, type NewThreadSettings, type Page, type PageUpdates, type ThreadPage } from './settings'
-import { CANDIDATE_ORIGINS } from './config'
+import { CANDIDATE_ORIGINS, DEFAULT_SERVER } from './config'
 import { diagnose, type DiagStep } from './t3/diagnose'
 import { exchangePairing, fetchDescriptor, type Descriptor } from './t3/http'
 import { canOperate } from './t3/launch'
@@ -10,6 +10,7 @@ import { Machine, type LinkState, type MachineRecord } from './t3/machine'
 import { parsePairing } from './t3/pairing'
 import { sessionExpired, type Store } from './t3/session'
 import type { PinnedThread } from './t3/types'
+import { WidgetLink, type WidgetStatus } from './widget/link'
 
 export interface MachineView {
   id: string
@@ -38,6 +39,8 @@ export interface FleetState {
   others: PinnedThread[]
   settings: NewThreadSettings
   notice: string | null
+  /** The Even app Dashboard widget's link to the machine at VITE_T3_SERVER. */
+  widget: WidgetStatus
 }
 
 type Listener = (state: FleetState) => void
@@ -50,17 +53,20 @@ const DEMO_KEY = 't3g2.demo'
 
 /** Every paired T3 server, merged into one pinned list, plus the defaults for starting new threads. */
 export class Fleet {
-  state: FleetState = { phase: 'loading', machines: [], defaultMachineId: null, threads: [], others: [], settings: DEFAULT_SETTINGS, notice: null }
+  state: FleetState = { phase: 'loading', machines: [], defaultMachineId: null, threads: [], others: [], settings: DEFAULT_SETTINGS, notice: null, widget: { state: 'off' } }
   private machines = new Map<string, Machine>()
   private listeners = new Set<Listener>()
   private openHandler: OpenHandler | null = null
   private flush: ReturnType<typeof setTimeout> | undefined
+  private readonly widget: WidgetLink
 
   constructor(
     private readonly net: Net,
     private readonly store: Store,
     private readonly clientLabel: string,
-  ) {}
+  ) {
+    this.widget = new WidgetLink(net, store, () => this.recompute())
+  }
 
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener)
@@ -98,7 +104,8 @@ export class Fleet {
     if (expired.length) await this.persist()
     this.recompute(true)
     void this.upgradeRoutes()
-    setInterval(() => void this.upgradeRoutes(), 60_000)
+    void this.syncWidget()
+    setInterval(() => { void this.upgradeRoutes(); void this.syncWidget() }, 60_000)
     // Snoozes end on the clock, not on a server event; re-evaluate the list so woken threads reappear.
     setInterval(() => this.recompute(), 30_000)
   }
@@ -265,16 +272,36 @@ export class Fleet {
   }
 
   async updateSettings(patch: Partial<NewThreadSettings>) {
+    const prevWidget = this.state.settings.widgetServer
     const settings = { ...this.state.settings, ...patch }
     this.state = { ...this.state, settings }
     await saveSettings(this.store, settings)
     this.recompute(true)
+    if (patch.widgetServer !== undefined && settings.widgetServer !== prevWidget) void this.syncWidget(true)
+  }
+
+  /** Retries linking the Dashboard widget adapter right away. */
+  relinkWidget(): Promise<void> {
+    return this.syncWidget(true)
   }
 
   private async persist() {
     await this.store.set(MACHINES_KEY, JSON.stringify([...this.machines.values()].filter(m => m.id !== DEMO_ID).map(m => m.record)))
     if (this.state.defaultMachineId) await this.store.set(DEFAULT_KEY, this.state.defaultMachineId)
     else await this.store.remove(DEFAULT_KEY)
+    void this.syncWidget()
+  }
+
+  /** The widget follows the custom adapter address (if set) or VITE_T3_SERVER from a custom build. */
+  private syncWidget(force = false) {
+    const custom = this.state.settings.widgetServer.replace(/\/+$/, '')
+    const origin = custom || DEFAULT_SERVER.replace(/\/+$/, '')
+    if (!origin) return this.widget.sync(null, Date.now(), force)
+    const exact = [...this.machines.values()].find(m => m.id !== DEMO_ID && m.session.origin === origin)
+    const fallback = custom && !exact && this.defaultMachine && this.defaultMachine.id !== DEMO_ID
+      ? { ...this.defaultMachine.session, origin }
+      : null
+    return this.widget.sync(exact?.session ?? fallback, Date.now(), force)
   }
 
   /** Coalesces bursts of stream events so the glasses are not redrawn faster than BLE can follow. */
@@ -290,6 +317,7 @@ export class Fleet {
         phase: this.state.phase === 'loading' && !immediate ? 'loading' : machines.length ? 'ready' : 'unpaired',
         threads,
         others,
+        widget: this.widget.status,
         machines: machines.map(m => ({
           id: m.id, label: m.record.label, host: new URL(m.session.origin).host, link: m.link, error: m.error,
           canOperate: canOperate(m.session), threadCount: m.pinned().length,

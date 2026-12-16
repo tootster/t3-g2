@@ -25,9 +25,9 @@ describe('labelFor', () => {
     expect(labelFor(item({ id: 'a', type: 'assistant_message', streaming: false }))).toBeNull()
     expect(labelFor(item({ id: 'a', type: 'approval_request' }))).toBe('needs your approval')
   })
-  it('follows the active plan step', () => {
+  it('follows the active plan step with done/total progress', () => {
     const steps = [{ text: 'one', status: 'completed' }, { text: 'two', status: 'running' }]
-    expect(labelFor(item({ id: 'a', type: 'todo_list', steps }))).toBe('plan: two')
+    expect(labelFor(item({ id: 'a', type: 'todo_list', steps }))).toBe('1/2 · two')
   })
   it('ignores items that are not activity', () => {
     expect(labelFor(item({ id: 'a', type: 'checkpoint' }))).toBeNull()
@@ -88,17 +88,6 @@ describe('snapshot and trail', () => {
   })
   it('finds what is running now', () => {
     expect(currentStep(live)?.label).toBe('$ npm test')
-  })
-})
-
-describe('request ids in a compact snapshot', () => {
-  it('are looked up in the ids table, so the answer goes to the real request', () => {
-    const ids = ['a', 'b', 'runtime-request:real:1']
-    const live = fromSnapshot({
-      snapshotSequence: 1, ids,
-      projection: { messages: [], visibleTurnItems: [{ item: { id: 'i', type: 'user_input_request', status: 'waiting', requestId: 2, questions: [{ id: 'q', header: 'h', question: 'Which?', options: [] }] } as never }] },
-    })
-    expect(live.requests[0].requestId).toBe('runtime-request:real:1')
   })
 })
 

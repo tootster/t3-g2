@@ -2,10 +2,9 @@ import { useEffect, useMemo, useState } from 'react'
 import { Button } from 'even-toolkit/web/button'
 import { Input } from 'even-toolkit/web/input'
 import { Select } from 'even-toolkit/web/select'
-import { Textarea } from 'even-toolkit/web/textarea'
 import { SEND_DELAYS } from '../../audio/hold'
 import type { Fleet, FleetState } from '../../fleet'
-import { DEFAULT_QUICK_REPLIES, DEFAULT_SETTINGS, MAX_QUICK_REPLIES, MAX_QUICK_REPLY, REPLY_FIT, RUNTIME_MODES, type RuntimeMode } from '../../settings'
+import { DEFAULT_QUICK_REPLIES, MAX_QUICK_REPLIES, MAX_QUICK_REPLY, RUNTIME_MODES, type RuntimeMode } from '../../settings'
 import { SCRATCH } from '../../t3/launch'
 import type { ServerConfig } from '../../t3/serverConfig'
 import { Row, Section } from '../ui'
@@ -24,7 +23,7 @@ function QuickReplies({ fleet, saved }: { fleet: Fleet; saved: string[] }) {
   return (
     <Section
       label="Quick replies"
-      note={`In a thread on the glasses, tap then hold opens the menu: pick one and it is sent as a message. Up to ${MAX_QUICK_REPLIES}, short enough for the menu. Empty hides them.`}
+      note="Pick one from the menu in a thread to send it as your message."
       action={items.join() !== DEFAULT_QUICK_REPLIES.join() && <Button size="sm" variant="ghost" onClick={() => setItems([...DEFAULT_QUICK_REPLIES])}>Reset to default</Button>}
     >
       {items.map((text, i) => (
@@ -46,14 +45,6 @@ export function VoiceTab({ fleet, state }: { fleet: Fleet; state: FleetState }) 
   const machine = fleet.defaultMachine
   const multi = state.machines.length > 1
   const readOnly = state.machines.find(m => m.id === machine?.id && !m.canOperate)
-
-  const [voice, setVoice] = useState(s.voicePrompt)
-  useEffect(() => setVoice(s.voicePrompt), [s.voicePrompt])
-  useEffect(() => {
-    if (voice === s.voicePrompt) return
-    const timer = setTimeout(() => void fleet.updateSettings({ voicePrompt: voice }), 500)
-    return () => clearTimeout(timer)
-  }, [voice])
 
   const [config, setConfig] = useState<ServerConfig | null>(null)
   const [configError, setConfigError] = useState('')
@@ -77,8 +68,8 @@ export function VoiceTab({ fleet, state }: { fleet: Fleet; state: FleetState }) 
 
   return (
     <>
-      <Section label="Voice messages">
-        <Row label="Time to cancel" hint="After you release, wait this long before sending. Swipe to send straight away; tap, then hold, and pick Cancel voice send to cancel.">
+      <Section label="Voice messages" note="T3 turns what you say into text on your machine, with the voice model set in T3's settings.">
+        <Row label="Time to cancel" hint="The glasses show what T3 heard this long before sending: swipe to send now, or cancel it from the menu.">
           <Select
             value={String(s.sendDelay)}
             options={SEND_DELAYS.map(v => ({ value: String(v), label: v === 0 ? 'Send right away' : `${v} second${v === 1 ? '' : 's'}` }))}
@@ -88,16 +79,6 @@ export function VoiceTab({ fleet, state }: { fleet: Fleet; state: FleetState }) 
       </Section>
 
       <QuickReplies fleet={fleet} saved={s.quickReplies} />
-
-      <Section
-        label="Sent with every voice message"
-        action={voice !== DEFAULT_SETTINGS.voicePrompt && <Button size="sm" variant="ghost" onClick={() => setVoice(DEFAULT_SETTINGS.voicePrompt)}>Reset to default</Button>}
-        note={`A note on how much reply fits your glasses (about ${REPLY_FIT[s.density].lines} lines, from the Display tab's density) is added after this.`}
-      >
-        <div className="bg-surface p-3">
-          <Textarea value={voice} onChange={e => setVoice(e.target.value)} rows={4} spellCheck={false} aria-label="Instructions sent with voice messages" />
-        </div>
-      </Section>
 
       {machine && (
         <Section label="New threads from the glasses">

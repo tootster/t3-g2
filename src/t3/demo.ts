@@ -1,5 +1,5 @@
 import type { Net } from '../net'
-import { currentStep, type PendingRequest, type ThreadLive } from './activity'
+import { currentStep, type FileDiff, type PendingRequest, type ThreadLive, type TodoStep } from './activity'
 import { sortTasks, type Insights, type ResetOutcome } from './insights'
 import type { LimitAccount } from './limits'
 import type { LaunchInput } from './launch'
@@ -12,8 +12,41 @@ export const DEMO_ID = 'demo'
 /** A demo thread that keeps a glasses page, shown as a page in the demo. */
 export const DEMO_PAGE_THREAD = 'p1'
 
-const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString()
-const MIN = 60_000
+const DEMO_TRACE_DATA_URL = 'data:image/svg+xml;utf8,' + encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200">
+    <defs>
+      <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#1a1a1a"/><stop offset="100%" stop-color="#040404"/>
+      </linearGradient>
+      <linearGradient id="area" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#ffffff" stop-opacity="0.72"/>
+        <stop offset="100%" stop-color="#404040" stop-opacity="0.08"/>
+      </linearGradient>
+    </defs>
+    <rect width="320" height="200" fill="url(#bg)"/>
+    <g stroke="#444" stroke-width="1">
+      <line x1="20" y1="44" x2="300" y2="44"/><line x1="20" y1="92" x2="300" y2="92"/>
+      <line x1="20" y1="140" x2="300" y2="140"/>
+    </g>
+    <path d="M20,152 L66,138 L112,144 L158,62 L204,74 L250,154 L300,158 L300,174 L20,174 Z" fill="url(#area)"/>
+    <polyline fill="none" stroke="#fff" stroke-width="4" stroke-linejoin="round" points="20,152 66,138 112,144 158,62 204,74 250,154 300,158"/>
+    <circle cx="158" cy="62" r="7" fill="#fff"/>
+    <circle cx="250" cy="154" r="6" fill="#ddd"/>
+    <rect x="22" y="14" width="128" height="22" rx="6" fill="#fff"/>
+    <text x="32" y="29" font-family="Helvetica,Arial,sans-serif" font-size="13" font-weight="700" fill="#000">STRIPE IFRAME</text>
+    <text x="300" y="29" text-anchor="end" font-family="Menlo,monospace" font-size="14" font-weight="700" fill="#ccc">20/20 PASS</text>
+    <text x="158" y="48" text-anchor="middle" font-family="Menlo,monospace" font-size="13" font-weight="700" fill="#fff">2.1s race</text>
+    <text x="250" y="136" text-anchor="middle" font-family="Menlo,monospace" font-size="13" font-weight="700" fill="#eee">180ms fix</text>
+    <text x="22" y="190" font-family="Menlo,monospace" font-size="12" fill="#aaa">BEFORE: 7/8 CI</text>
+    <text x="300" y="190" text-anchor="end" font-family="Menlo,monospace" font-size="12" font-weight="700" fill="#fff">AFTER: 20/20</text>
+  </svg>`
+)
+
+const model = (instanceId: string, slug: string, effort?: string) => ({
+  instanceId,
+  model: slug,
+  ...(effort ? { options: [{ id: 'effort', value: effort }] } : {}),
+})
 
 interface DemoThread {
   shell: ThreadShell
@@ -21,11 +54,16 @@ interface DemoThread {
   /** Activity labels cycled while the thread is "running". */
   steps: string[]
   requests?: PendingRequest[]
+  diffs?: FileDiff[]
+  todos?: TodoStep[]
 }
 
 let nextId = 0
-const message = (role: 'user' | 'assistant', text: string, msAgo = 0, streaming = false): ThreadMessage =>
-  ({ id: `demo-msg-${nextId++}`, role, text, streaming, createdAt: iso(msAgo) })
+const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString()
+const MIN = 60_000
+
+const message = (role: 'user' | 'assistant', text: string, msAgo = 0, streaming = false, attachments?: ThreadMessage['attachments']): ThreadMessage =>
+  ({ id: `demo-msg-${nextId++}`, role, text, streaming, createdAt: iso(msAgo), ...(attachments ? { attachments } : {}) })
 
 function thread(id: string, title: string, status: ThreadStatus, project: string, updatedMsAgo: number, extra: Partial<ThreadShell> = {}): ThreadShell {
   return {
@@ -37,8 +75,8 @@ function thread(id: string, title: string, status: ThreadStatus, project: string
 
 /**
  * A pretend T3 machine so the app can be tried (and reviewed) without a server: a few pinned threads,
- * one of them working live, replies that stream in, and voice messages that get a canned answer.
- * Nothing leaves the device.
+ * one of them working live, replies that stream in, and voice messages that get a canned transcript and
+ * answer. Nothing leaves the device.
  */
 export class DemoMachine extends Machine {
   private threads = new Map<string, DemoThread>()
@@ -63,18 +101,72 @@ export class DemoMachine extends Machine {
   private seed() {
     const add = (t: DemoThread) => this.threads.set(t.shell.id, t)
     add({
-      shell: thread('d1', 'Fix flaky checkout e2e test', 'running', 'web', 0, { activityRunStatus: 'running', activityRunStartedAt: iso(3 * MIN) }),
+      shell: thread('d1', 'Fix flaky checkout e2e test', 'running', 'web', 0, {
+        activityRunStatus: 'running', activityRunStartedAt: iso(3 * MIN),
+        modelSelection: model('claudeAgent', 'claude-opus-5-5', 'ultracode'),
+        pullRequests: [{ number: 482, snapshot: { state: 'open', checksState: 'success' } }],
+      }),
       messages: [
         message('user', 'The checkout e2e test fails about one run in five on CI. Find out why and fix it.', 9 * MIN),
         message('assistant', 'Ran it 50 times locally and got 9 failures, all in the payment step. The test clicks Pay before the Stripe iframe finishes loading, so the click sometimes lands on a placeholder.', 6 * MIN),
         message('user', 'Fix it without adding sleeps.', 5 * MIN),
         { ...message('user', 'CI on main is blocked on this test. Ping me when it is green so I can cut the release.', 4 * MIN), createdBy: 'agent', senderThreadId: 'd3' },
-        message('assistant', 'Waiting on the iframe ready event instead. Running the suite 50 more times to confirm.', 3 * MIN),
+        message('assistant', [
+          '## Fixed the flaky checkout test',
+          '',
+          'The test clicked **Pay** before the Stripe iframe was ready, so about one run in eight failed on slow CI runners.',
+          '',
+          '> [!TIP] Waiting on `[data-ready]` cuts checkout latency from 2.1 s down to 180 ms.',
+          '',
+          'What I changed:',
+          '- Replaced the fixed `sleep(2000)` with a wait for the iframe `ready` event',
+          '- Added a retry around `waitForNetworkIdle()` in `tests/helpers/checkout.ts`',
+          '- Removed `--retries=3` from CI since it masked the race',
+          '',
+          '```ts',
+          '// tests/checkout.spec.ts',
+          "const frame = page.frameLocator('#stripe-frame')",
+          "await frame.locator('[data-ready]').waitFor({ timeout: 5_000 })",
+          "await page.getByRole('button', { name: 'Pay' }).click()",
+          "await expect(page.getByText('Order confirmed')).toBeVisible()",
+          '```',
+          '',
+          '| Run | Before | After |',
+          '|---|---|---|',
+          '| CI | 7/8 | 20/20 |',
+          '| Local | 10/10 | 10/10 |',
+          '',
+          'Running 50 more iterations now to confirm.',
+        ].join('\n'), 3 * MIN, false, [{
+          type: 'image', id: 'demo-checkout-trace', name: 'checkout-trace.png', mimeType: 'image/png', dataUrl: DEMO_TRACE_DATA_URL,
+        }]),
       ],
       steps: ['$ pnpm test:e2e checkout --repeat 50', 'Read tests/checkout.spec.ts', 'thinking', 'edit tests/checkout.spec.ts', 'edit src/payments/StripeFrame.tsx', '$ pnpm test:e2e checkout --repeat 50'],
+      diffs: [{
+        id: 'diff-checkout-1',
+        fileName: 'tests/checkout.spec.ts',
+        additions: 3,
+        deletions: 1,
+        diff: [
+          '@@ -41,4 +41,6 @@ test("completes stripe checkout", async ({ page }) => {',
+          '-  await page.waitForTimeout(2000)',
+          "+  const frame = page.frameLocator('#stripe-frame')",
+          "+  await frame.locator('[data-ready]').waitFor({ timeout: 5_000 })",
+          "   await page.getByRole('button', { name: 'Pay' }).click()",
+          "+  await expect(page.getByText('Order confirmed')).toBeVisible()",
+        ].join('\n'),
+      }],
+      todos: [
+        { text: 'Reproduce Stripe iframe race', status: 'completed' },
+        { text: 'Wait for [data-ready] event', status: 'completed' },
+        { text: 'Run 50x CI stress repeat', status: 'running' },
+      ],
     })
     add({
-      shell: thread('d2', 'Migrate billing to v2 API', 'waiting', 'api', 4 * MIN, { pendingRuntimeRequest: { kind: 'approval' } }),
+      shell: thread('d2', 'Migrate billing to v2 API', 'waiting', 'api', 4 * MIN, {
+        pendingRuntimeRequest: { id: 'r-d2', kind: 'command', createdAt: iso(4 * MIN) },
+        modelSelection: model('claudeAgent', 'claude-opus-5-5', 'high'),
+      }),
       messages: [
         message('user', 'Move the billing client to the v2 endpoints.', 30 * MIN),
         message('assistant', 'All 14 call sites are on v2 and the tests pass. Next step runs the invoices table migration, which needs your approval.', 4 * MIN),
@@ -87,7 +179,10 @@ export class DemoMachine extends Machine {
       }],
     })
     add({
-      shell: thread('d7', 'Pick a charting library', 'waiting', 'web', 2 * MIN, { pendingRuntimeRequest: { kind: 'user_input' } }),
+      shell: thread('d7', 'Pick a charting library', 'waiting', 'web', 2 * MIN, {
+        pendingRuntimeRequest: { id: 'r-d7', kind: 'user_input', createdAt: iso(2 * MIN) },
+        modelSelection: model('antigravity', 'gemini-4-neon'),
+      }),
       messages: [
         message('user', 'We need charts on the analytics page. Compare the options and pick one.', 12 * MIN),
         message('assistant', 'Compared four options on bundle size, React 19 support and accessibility. Two are close, so I want your call.', 2 * MIN),
@@ -112,7 +207,7 @@ export class DemoMachine extends Machine {
       }],
     })
     add({
-      shell: thread('d3', 'Release notes for 2.4', 'completed', 'web', 25 * MIN),
+      shell: thread('d3', 'Release notes for 2.4', 'completed', 'web', 25 * MIN, { modelSelection: model('claudeAgent', 'claude-sonnet-4-6') }),
       messages: [
         message('user', 'Draft release notes for 2.4 from the merged PRs.', 40 * MIN),
         message('assistant', 'Done. Highlights: search is 3x faster, drafts work offline, and the new share sheet. Full notes are in RELEASE.md.', 25 * MIN),
@@ -128,7 +223,7 @@ export class DemoMachine extends Machine {
       steps: [],
     })
     add({
-      shell: thread('d5', 'Rate limit the public API', 'failed', 'api', 2 * 60 * MIN),
+      shell: thread('d5', 'Rate limit the public API', 'failed', 'api', 2 * 60 * MIN, { modelSelection: model('codex', 'gpt-5.3-codex', 'high') }),
       messages: [
         message('user', 'Add per-key rate limiting to the public API.', 3 * 60 * MIN),
         message('assistant', 'Stopped: the Redis instance in staging refused connections, so I could not run the integration tests. Everything else is in place on the rate-limit branch.', 2 * 60 * MIN),
@@ -221,6 +316,15 @@ export class DemoMachine extends Machine {
       reset: credits ? { sourceId: 'demo-proxy', accountId: `codex-${name}`, creditId: 'credit-1' } : null,
       windows: [window('primary', 'weekly', 'Weekly', used, at(4 * D + 3 * H))],
     })
+    const antigravity: LimitAccount = {
+      key: `${DEMO_ID}/provider/antigravity`, driver: 'antigravity', provider: 'Antigravity', name: 'Antigravity', email: null,
+      plan: 'Pro', source: null, machineId: DEMO_ID, workspaceId: null, credits: 0, reset: null, unavailable: null,
+      windows: [
+        window('gemini-5h', 'session', 'Gemini Models · 5-hour', 14, at(1 * H + 9 * M), 300),
+        window('gemini-weekly', 'weekly', 'Gemini Models · Weekly', 51, at(3 * D + 17 * H), 10080),
+      ],
+    }
+    const dayIso = (daysAgo: number) => new Date(Date.now() - daysAgo * D).toISOString().slice(0, 10)
     const next: Insights = {
       limits: [
         claude('alex', [0], [100, 3 * H + 12 * M]),
@@ -231,6 +335,7 @@ export class DemoMachine extends Machine {
         claude('finley', [0], [12, 6 * D + 4 * H]),
         codex('alex', 36, this.demoCredits),
         codex('blake', 35, 0),
+        antigravity,
         { key: 'demo/provider/cursor', driver: 'cursor', provider: 'Cursor', name: 'Cursor', email: null, plan: null, source: null, machineId: DEMO_ID, workspaceId: null, windows: [], credits: 0, reset: null, unavailable: 'unsupported' },
       ],
       usage: {
@@ -240,6 +345,15 @@ export class DemoMachine extends Machine {
           { model: 'claude-opus-5-5', costUsd: 468.2, tokens: 214_000_000 },
           { model: 'gpt-5.5', costUsd: 31.9, tokens: 19_000_000 },
           { model: 'claude-sonnet-5-5', costUsd: 12.3, tokens: 8_000_000 },
+        ],
+        daily: [
+          { day: dayIso(6), costUsd: 58.2, tokens: 28_000_000 },
+          { day: dayIso(5), costUsd: 91.4, tokens: 44_000_000 },
+          { day: dayIso(4), costUsd: 74.0, tokens: 35_000_000 },
+          { day: dayIso(3), costUsd: 112.8, tokens: 52_000_000 },
+          { day: dayIso(2), costUsd: 64.5, tokens: 31_000_000 },
+          { day: dayIso(1), costUsd: 69.3, tokens: 32_600_000 },
+          { day: dayIso(0), costUsd: 42.18, tokens: 18_400_000 },
         ],
       },
       host: { cpu: 0.19, usedMemoryBytes: 26.8e9, totalMemoryBytes: 38.6e9 },
@@ -290,6 +404,12 @@ export class DemoMachine extends Machine {
       messages: t.messages,
       steps: label ? [{ id: `${t.shell.id}-step`, label, status: 'running', ordinal: 1 }] : [],
       requests: t.requests ?? [],
+      diffs: t.diffs ?? [],
+      todos: t.todos ?? [],
+      plan: null,
+      reasoning: null,
+      errorNotice: null,
+      htmlRenders: [],
     }
   }
 
@@ -309,15 +429,28 @@ export class DemoMachine extends Machine {
     return { close: () => set.delete(onLive) }
   }
 
-  /** Voice in demo mode: the message shows up, then a reply streams in. Audio is discarded. */
-  override async sendVoice(target: { id: string }) {
-    const t = this.threads.get(target.id)
-    if (!t) throw new Error('This thread is no longer available.')
-    t.messages = [...t.messages, message('user', '(voice message)')]
-    this.touch(t, 'running')
-    this.emit(t.shell.id)
-    this.reply(t, 'This is demo mode, so your voice message stayed on this device. Pair a T3 machine on your phone to talk to a real agent.')
+  /** Voice in demo mode: the audio is discarded and a canned transcript comes back. */
+  override async transcribe() {
+    return 'This is a demo, so T3 did not hear this. Pair a machine to talk to a real agent.'
   }
+
+  override async stopTurn(threadId: string) {
+    const t = this.threads.get(threadId)
+    if (t) { this.touch(t, 'interrupted'); this.emit(t.shell.id) }
+  }
+  override async setInteractionMode(threadId: string, mode: 'default' | 'plan') {
+    const t = this.threads.get(threadId)
+    if (t) { t.shell = { ...t.shell, interactionMode: mode }; this.publish(); this.changed() }
+  }
+  override async implementPlan(threadId: string) {
+    const t = this.threads.get(threadId)
+    if (t) await this.sendText(t.shell, 'Implement the plan.')
+  }
+  override async settle(threadId: string) {
+    const t = this.threads.get(threadId)
+    if (t) { t.shell = { ...t.shell, settledOverride: 'settled' }; this.publish(); this.changed() }
+  }
+  override markVisited() {}
 
   override async sendText(target: { id: string }, text: string) {
     const t = this.threads.get(target.id)
@@ -325,7 +458,9 @@ export class DemoMachine extends Machine {
     t.messages = [...t.messages, message('user', text)]
     this.touch(t, 'running')
     this.emit(t.shell.id)
-    this.reply(t, 'Demo page\nOn a real machine the agent would fill this in\nand keep it up to date.')
+    this.reply(t, t.shell.id === DEMO_PAGE_THREAD
+      ? 'Demo page\nOn a real machine the agent would fill this in\nand keep it up to date.'
+      : 'This is demo mode, so your message stayed on this device. Pair a T3 machine on your phone to talk to a real agent.')
   }
 
   /** Answering in demo mode clears the request and gets a short reply. */
@@ -349,7 +484,7 @@ export class DemoMachine extends Machine {
     const id = `demo-new-${Date.now()}`
     const t: DemoThread = {
       shell: thread(id, input.title, 'running', input.settings.projectId === 'scratch' ? '' : input.settings.projectId, 0, { activityRunStatus: 'running', activityRunStartedAt: iso(0) }),
-      messages: [message('user', '(voice message)')],
+      messages: [message('user', input.text)],
       steps: ['thinking', 'writing reply'],
     }
     this.threads.set(id, t)

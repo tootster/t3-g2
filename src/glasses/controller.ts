@@ -6,115 +6,165 @@ import type {
 } from '@evenrealities/even_hub_sdk'
 import { startSendHold, type SendHold } from '../audio/hold'
 import { Recorder } from '../audio/recorder'
-import { AUDIO_PROBLEM_TEXT, audioProblem, durationMs, peak, pcm16ToWav } from '../audio/wav'
+import { AUDIO_PROBLEM_TEXT, audioProblem, peak } from '../audio/wav'
 import type { Fleet, FleetState } from '../fleet'
+import { glance, glanceText, markFor } from '../glance'
 import { currentStep, emptyLive, type PendingRequest, type ThreadLive } from '../t3/activity'
-import { isThreadPage, pagePrompt, PAGES, threadPageId, voiceText, type Page, type PageUpdates, type ThreadPage } from '../settings'
+import { isThreadPage, pagePrompt, PAGES, threadPageId, type Page, type PageUpdates, type ThreadPage } from '../settings'
 import { isMissing, RESET_TEXT, type Insights } from '../t3/insights'
-import { families, limitWarnings, visibleLimits, type LimitAccount } from '../t3/limits'
-import { VOICE_ANSWER } from '../t3/send'
+import { families, freeAt, limitWarnings, meterSummaries, visibleLimits, type LimitAccount } from '../t3/limits'
 import { SCRATCH } from '../t3/launch'
 import type { Machine, OpenThread } from '../t3/machine'
-import { isBusy } from '../t3/pinned'
+import { isAsking, isBusy } from '../t3/pinned'
 import type { PinnedThread } from '../t3/types'
-import { clipWidth, fitWidth, SAFETY_PX, textWidth, wrapWidth } from './font'
+import { ago, clock } from '../time'
+import { clipWidth, fitBytes, fitWidth, textWidth, wrapWidth } from './font'
+import { chunkG2Lines, formatG2Markdown } from './g2text'
 import {
-  age, alignRight, BAR_W, chatsHeader, MARK, plainText, chatBar, chatLines, clock, FULL_W, LIST_ROWS, listLayers,
-  listHeader, listStart, levelGlyph, markFor, rowsH, rowY, scrollbar, spinner, TEXT_W, THREAD_BODY_ROWS,
-  attentionFirst, buildRows, CLOCK_W, formatClock, listDetail, loadedFor, PAGE_SIZE, TITLE_SIDE_W, titleBadge, SEP_KEY, type ListRow,
-  approvalView, choiceLayers, choiceStart, DONE_KEY, questionView, type AnswerView,
+  dashboardHeroSignature, renderDashboardHero, renderUsageHero, usageHeroSignature,
+  type OpticalTile,
+} from './graphics'
+import {
+  extractRichCards, inlineVisualOf, renderCodeBoxCard, renderOpticalVisualCard, renderTableCard,
+  type RichCard,
+} from './richRender'
+import {
+  alignRight, answerListItems, approvalView, articleChunks, attentionFirst, CLOCK_W, CONTENT_W, DONE_KEY, formatClock,
+  FULL_W, headerSide, levelGlyph, LIST_ITEM_W, LIST_PITCH, listDetail, listWindow, MARGIN_X, MAX_TEXT_BYTES, MORE_KEY,
+  NEW_ITEM, NEW_KEY, questionView, rowY, rowsH, SCROLL_TEXT_W, SEP_KEY, spinner, tailFollowText, threadItem,
+  threadItems, threadMetaLine, TITLE_SIDE_W, titleBadge, type AnswerView, type ListItem,
 } from './screens'
 import { freshWarnings, overBudget, snapshotOf, summarize, threadAlerts, type Alert, type SnapMap } from './alerts'
-import { accountKey, approvalDecisions, askKey, dashboardLines, money, pageDots, pageWindow, taskKey, taskLines, todaySpend, usageAccounts, usageLines, type PageLine, type PageMachine } from './pages'
+import {
+  accountItems, accountKey, approvalDecisions, askKey, combinedDailySpend, combinedSpendStats, dashboardItems,
+  money, OPEN_TASKS_KEY, OPEN_USAGE_KEY, pageWindow, runKey, SPEND_KEY, taskItems, taskKey, taskNotes,
+  taskSignature, todaySpend, usageAccounts, usageItems, type PageLine, type PageMachine,
+} from './pages'
 import { extractSvg, hashText, renderSvgPng, type RenderedImage } from './svgImage'
-import { contentChanged, initialScroll, jumpToBottom, scrollNewer, scrollOlder, visible, type ScrollState } from './scroll'
+import { nextChunk } from './scroll'
 
 type Sdk = typeof import('@evenrealities/even_hub_sdk')
-type Screen = 'status' | 'list' | 'thread' | 'compose' | 'answer'
+type Screen = 'status' | 'list' | 'thread' | 'rich' | 'compose' | 'answer'
 
 const SEEN_KEY = 't3g2.seen'
 const NOTICE_MS = 4_500
 const RENDER_MS = 300
+const TYPE_TICK_MS = 160
 const LEVEL_SLOTS = 8
+const IMAGE_SETTLE_MS = 75
+const SPLIT_BODY_W = 326
+const SPLIT_TEXT_W = SPLIT_BODY_W - 44 // 282
+
 /** Items in the glasses' own menu (tap, then long press). */
 const MENU_CANCEL_SEND = 1
-const MENU_JUMP_TOP = 2
 const MENU_RECORD = 3
 const MENU_SEND_NOW = 4
 const MENU_DISCARD = 5
 const MENU_REFRESH = 6
 const MENU_NEW_PAGE = 7
-const MENU_BACK = 8
-const MENU_TASK_RUN = 9
+const MENU_NEW_THREAD = 8
 const MENU_TASK_PAUSE = 10
 const MENU_PAGE_REFRESH = 11
-/** Menu ids for quick replies: MENU_QUICK + the reply's index. */
-const MENU_QUICK = 40
-/** How long an alert stays in the header. */
-const ALERT_MS = 8_000
-/** Menu ids for switching page: MENU_PAGE + the page's index in PAGES. */
-const MENU_PAGE = 20
-const ROWS_TOTAL = 10
-/** Body rows on the dashboard and usage pages, between the header and the status row. */
-const PAGE_ROWS = ROWS_TOTAL - 2
-
-/** Container ids/names are shared across screens; each screen uses a subset. */
-const C = {
-  head: [1, 'head'], side: [2, 'side'], status: [3, 'status'], body: [4, 'body'], bar: [5, 'bar'], selected: [6, 'selected'], input: [7, 'input'], prompt: [8, 'prompt'], thumb: [9, 'thumb'], clock: [10, 'clock'],
-} as const
-
-/** The glasses allow 8 text containers per page (one is the invisible input layer). */
-const MAX_TEXT_BOXES = 7
-/** Dropped first, if a page would have too many: the scrollbar, then the clock, then the dim layer. */
-const SHED_ORDER: Slot[] = ['thumb', 'bar', 'clock', 'prompt']
-const IMAGE_ID = 11
-
-const encoder = new TextEncoder()
-/** A menu label within the firmware's 32 UTF-8 bytes, cut on a character boundary. */
-export function menuLabel(name: string): string {
-  const clean = name.replace(/\s+/g, ' ').trim() || '·'
-  if (encoder.encode(clean).length <= 32) return clean
-  let out = ''
-  for (const char of clean) {
-    if (encoder.encode(`${out}${char}…`).length > 32) break
-    out += char
-  }
-  return `${out.trimEnd()}…`
-}
-/** How long a first tap stays armed, waiting for the second. */
-const ARM_MS = 6_000
 const MENU_ALLOW = 12
 const MENU_DENY = 13
 const MENU_OPEN_ALERT = 14
-const IMAGE_NAME = 'image'
+const MENU_RICH_VIEW = 15
+const MENU_FOLLOW_TAIL = 16
+const MENU_SEND_ANSWER = 17
+const MENU_STOP_TURN = 18
+const MENU_IMPLEMENT_PLAN = 19
+const MENU_PAGE = 20
+const MENU_QUICK = 40
+const MENU_TOGGLE_PLAN = 50
+const MENU_SETTLE = 51
+const ALERT_MS = 8_000
+const ROWS_TOTAL = 10
+const PAGE_ROWS = ROWS_TOTAL - 2
 
-/** A picture on a page: a PNG for the glasses' image container. */
-interface ImageSlot { key: string; x: number; y: number; w: number; h: number; png: Uint8Array }
+const C = {
+  head: [1, 'head'], side: [2, 'side'], status: [3, 'status'], body: [4, 'body'], dim: [5, 'dim'], selected: [6, 'selected'], input: [7, 'input'], prompt: [8, 'prompt'], thumb: [9, 'thumb'], clock: [10, 'clock'],
+} as const
+
+const MAX_CONTAINERS = 8
+const SHED_ORDER: Slot[] = ['thumb', 'clock', 'dim']
+const IMAGE_ID = 11
+const IMAGE_NAME = 'image'
+const LIST_ID = 12
+const LIST_NAME = 'list'
+
+export const menuLabel = (name: string) => fitBytes(name.replace(/\s+/g, ' ').trim() || '·', 32)
+
+const PAGE_CHANGE = 'This is about the page you keep for my glasses: reply with the whole updated page.'
+const ARM_MS = 6_000
+
 type Slot = keyof typeof C
 
-/** Text brightness, 0 (dimmest) to 4. */
+/** Hardware-verified brightness tiers: level 1 vanishes on real waveguides, so use 2 / 3 / 4 only. */
 const DIM = 2
 const MID = 3
 const BRIGHT = 4
 
 const keyOf = (t: { machineId: string; id: string }) => `${t.machineId}:${t.id}`
 
-/** Chat reads bottom-up: a short conversation sits just above the live line, not under the title. */
-const bottomAnchor = (lines: string[], rows: number) =>
-  lines.length ? [...Array(Math.max(0, rows - lines.length)).fill(''), ...lines].join('\n') : ''
+interface Box {
+  slot: Slot
+  x: number
+  y: number
+  w: number
+  h: number
+  text: string
+  brightness: number
+  borderWidth?: number
+  borderColor?: number
+  borderRadius?: number
+  paddingLength?: number
+}
 
-interface Box { slot: Slot; x: number; y: number; w: number; h: number; text: string; brightness: number }
+interface ListBox {
+  x: number
+  y: number
+  w: number
+  h: number
+  items: string[]
+  itemWidth?: number
+  borderRadius?: number
+}
+
+type Capture = Slot | ListBox | undefined
+
+interface Frame {
+  menu?: Array<[number, string]>
+  images?: OpticalTile[]
+  capture?: Capture
+}
+
+/** 6 full native rows under the header inside 288 px (38 + 240 = 278): zero clipped rows. */
+const LIST_Y = 38
+const LIST_ROWS = 6
+
+type VoiceTarget =
+  | { kind: 'reply'; machine: Machine; thread: PinnedThread }
+  | { kind: 'page'; machine: Machine; thread: PinnedThread }
+  | { kind: 'new'; machine: Machine; forPage: boolean }
+  | { kind: 'answer'; machine: Machine; requestId: string; questionId: string }
+
+interface ShownList {
+  key: string
+  items: ListItem[]
+  asks: Set<string>
+  signature: string
+}
+
+interface Chunks { chunks: string[]; at: number }
+
+const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
 /**
- * The glasses UI. Every screen fills all 10 rows of the display:
- *
- *   list    PINNED 6   ▶ 1   ★ 1
- *           > ▶ glases                      3:12 │
- *             ○ local                         8m │
- *
- *   thread  glases                       ▶ 3:12
- *           ▅ $ npm test
- *           …chat, newest at the bottom…        █
+ * Even-OS-native glasses UI controller:
+ * - Full-width native smooth-scrolling pill lists (`itemWidth: 544`, `isItemSelectBorderEn: 1`)
+ * - News-style rounded smooth-scrolling reading cards (`borderRadius: 8`, `isEventCapture: 1`)
+ * - Crisp optical circular ring gauges & 7-day bar charts (`ImageContainerProperty` + 4-bit LUT)
+ * - Serialized hardware-safe BLE image pipeline with hash diffing & settle pacing
  */
 export class GlassesController {
   private screen: Screen = 'status'
@@ -122,34 +172,36 @@ export class GlassesController {
   private layout = ''
   private sent = new Map<Slot, string>()
   private bright = new Map<Slot, number>()
+  private sentImages = new Map<number, string>()
   private pinnedList: PinnedThread[] = []
   private otherList: PinnedThread[] = []
   private current: PinnedThread | null = null
   private live: ThreadLive = emptyLive()
   private openThread: OpenThread | null = null
-  private scroll: ScrollState = initialScroll()
+  /** News-style article chunks for the open thread (native smooth scrolling from the moment it opens). */
+  private article: (Chunks & { seen: string; finished: boolean; widthPx: number }) | null = null
+  /** Live tail-follow & smooth typewriter state for newly launched or actively streaming threads. */
+  private followTail = false
+  private revealChars = 0
+  private typeTimer: ReturnType<typeof setInterval> | undefined
+  private finishFollowTimer: ReturnType<typeof setTimeout> | undefined
+  /** Full-Screen HD optical deck (photos, separate-font monospace code boxes, diffs, tables). */
+  private richCards: RichCard[] = []
+  private richIndex = 0
+  private stopRequested = false
   private recorder: Recorder
-  private sending = false
-  /** The 3-second grace period before a voice message goes out; a double tap cancels it. */
-  private hold: SendHold | null = null
+  private sending: 'transcribing' | 'sending' | null = null
+  private hold: { send: SendHold; heard: string } | null = null
   private notice = ''
   private noticeTimer: ReturnType<typeof setTimeout> | undefined
   private renderTimer: ReturnType<typeof setTimeout> | undefined
   private seen: Record<string, string> = {}
   private rendering: Promise<void> = Promise.resolve()
-  /** A hands-free recording: started from the menu, so it keeps going after the touchpad is released. */
   private latched = false
-  private latest: { layout: string; boxes: Box[]; menu?: Array<[number, string]>; image?: ImageSlot } | null = null
-  private cursorKey = 'new'
-  /** The top-level page the list screen shows. */
+  private latest: ({ layout: string; boxes: Box[] } & Frame) | null = null
   private page: Page | null = null
   private pageTop = 0
-  /** Index into the usage page's choices (its limits). */
-  private pageCursor = 0
-  /** A limit whose reset credit is waiting for a second tap to confirm. */
-  /** Something waiting for a second tap to confirm: a reset credit, an approval, a task run. */
   private armedState: { kind: 'reset' | 'allow' | 'task'; key: string; until: number } | null = null
-  /** A first tap waiting for the second, until it expires (so a stray tap minutes later cannot confirm it). */
   private get armed(): { kind: 'reset' | 'allow' | 'task'; key: string } | null {
     if (this.armedState && Date.now() > this.armedState.until) this.armedState = null
     return this.armedState
@@ -157,42 +209,38 @@ export class GlassesController {
   private set armed(value: { kind: 'reset' | 'allow' | 'task'; key: string } | null) {
     this.armedState = value ? { ...value, until: Date.now() + ARM_MS } : null
   }
-  /** The provider whose accounts the Usage page is listing; null is the overview. */
   private usageDriver: string | null = null
+  private shownList: ShownList | null = null
+  private listWindow = 0
+  private chosenTask: string | null = null
+  private chosenDashAsk: string | null = null
+  private pageChunks: Chunks & { key: string } = { key: '', chunks: [], at: 0 }
   private pageImage: { key: string; png: RenderedImage | null } | null = null
-  /** The last look at the threads, to notice what changed. */
+  /** Cached optical graphic tiles for Usage rings & Dashboard glance cards. */
+  private heroCache = new Map<string, { sig: string; tiles: OpticalTile[] | null }>()
   private lastSnap: SnapMap | null = null
   private limitActive = new Set<string>()
   private alert: (Alert & { until: number }) | null = null
   private alertTimer: ReturnType<typeof setTimeout> | undefined
-  /** The live thread behind a thread page, while that page is showing. */
   private pageStream: { id: string; handle: OpenThread } | null = null
   private pageLive: ThreadLive = emptyLive()
-  /** What the compose screen starts: a thread, or a thread that becomes a page. */
   private composeKind: 'thread' | 'page' = 'thread'
-  /** How a page started by voice keeps itself current. */
   private composeUpdates: PageUpdates = 'timer'
-  /** How many threads the list has loaded so far; grows by a page as you reach the end. */
-  private loaded = PAGE_SIZE
-  private listTop = 0
   private tick = 0
   private levels: string[] = []
   private composeModel = ''
-  /** The question or approval being answered, and the answers so far. */
   private answer: {
     request: PendingRequest
     q: number
-    cursor: number
-    top: number
     chosen: Record<string, string[]>
-    voiced: Record<string, Uint8Array>
+    spoken: Record<string, string>
   } | null = null
 
   constructor(
     private readonly sdk: Sdk,
     private readonly bridge: EvenAppBridge,
     private readonly fleet: Fleet,
-    private readonly store: { get(k: string): Promise<string | null>; set(k: string, v: string): Promise<void> },
+    private readonly store: { get(k: string): Promise<string | null>; set(k: string, v: string): Promise<unknown> },
   ) {
     this.recorder = new Recorder(bridge, () => void this.stopAndSend())
   }
@@ -202,7 +250,6 @@ export class GlassesController {
     this.bridge.onEvenHubEvent(event => this.onEvent(event))
     this.fleet.subscribe(state => void this.onFleet(state))
     this.fleet.setOpenHandler((machineId, threadId) => this.openFromPhone(machineId, threadId))
-    // One clock drives timers, the activity spinner and the record meter. It only redraws what changed.
     setInterval(() => { this.tick++; this.refreshInsights(); void this.refresh() }, 1000)
     await this.onFleet(this.fleet.state)
   }
@@ -210,31 +257,30 @@ export class GlassesController {
   // --- state -------------------------------------------------------------------------------
 
   private async onFleet(state: FleetState) {
-    if (state.phase === 'loading') return this.showMessage('T3 Code', 'Connecting...')
+    if (state.phase === 'loading') return this.showMessage('T3 Code', 'Connecting to your T3 machine…')
     if (state.phase === 'unpaired') {
       this.closeThreadStream()
       this.screen = 'status'
-      return this.showMessage('T3 Code', 'Not connected.\n\nOpen this app on your phone\nand pair it with your T3 Code machine.\n\nTap to try the demo.')
+      return this.showMessage('T3 Code', 'Not connected yet.\n\nOpen T3 Code on your phone to pair your machine.\n\nTap to try the demo.')
     }
     if (!this.page || !state.settings.pages.includes(this.page)) this.page = state.settings.startPage
     this.pinnedList = state.threads
     this.otherList = state.others
     this.markFirstSeen()
     this.checkAlerts(state)
-    if (this.screen === 'thread' && this.current) {
+    if ((this.screen === 'thread' || this.screen === 'rich') && this.current) {
       const fresh = this.machineOf(this.current)?.thread(this.current.id)
       if (fresh) this.current = fresh
       return this.scheduleRender()
     }
-    // Answering or composing is not interrupted by the feed changing underneath it.
     if (this.screen === 'compose') return
-    if (this.screen === 'answer') return this.scheduleRender()
+    if (this.screen === 'answer' || this.hold) return this.scheduleRender()
     const unreachable = state.machines.length > 0 && state.machines.every(m => m.link !== 'live' && m.error)
     if (unreachable && !state.threads.length) {
       this.screen = 'status'
-      return this.showMessage('T3 Code', `Can't reach your machine.\n\n${state.machines[0]?.error ?? ''}\nRetrying...`)
+      return this.showMessage('T3 Code', `Can't reach your machine.\n\n${state.machines[0]?.error ?? ''}\nRetrying…`)
     }
-    if (this.screen !== 'list') { this.screen = 'list'; this.layout = '' }
+    if (this.screen !== 'list') { this.screen = 'list'; this.layout = ''; this.shownList = null }
     return this.renderList()
   }
 
@@ -250,10 +296,8 @@ export class GlassesController {
     if (changed) void this.store.set(SEEN_KEY, JSON.stringify(this.seen))
   }
 
-  /** Pinned threads, then the rest, each with what needs you and what is new on top. */
   private get threads(): PinnedThread[] {
     if (this.page === 'chats') return attentionFirst(this.otherList, this.unread)
-    // With no Chats page, the other chats follow the pinned ones in their own section.
     const others = this.fleet.state.settings.pages.includes('chats') ? [] : this.otherList
     return [...attentionFirst(this.pinnedList, this.unread), ...attentionFirst(others, this.unread)]
   }
@@ -265,40 +309,45 @@ export class GlassesController {
     void this.store.set(SEEN_KEY, JSON.stringify(this.seen))
   }
 
-  // --- drawing -----------------------------------------------------------------------------
+  // --- drawing (hardware-safe multi-tile + rounded containers + native lists) ---------------
 
-  /**
-   * Draws a screen. The first draw of a layout rebuilds the page; later draws with the same layout only
-   * push the containers whose text or brightness changed, which is flicker-free and cheap over BLE.
-   */
-  private draw(nextLayout: string, nextBoxes: Box[], menu?: Array<[number, string]>, image?: ImageSlot): Promise<void> {
-    // Only the newest frame matters: a frame queued behind a slow BLE update is dropped rather than
-    // painted late over a newer screen.
-    // The firmware takes at most 10 menu items of 32 bytes each, and rejects the whole page otherwise.
+  private draw(nextLayout: string, nextBoxes: Box[], { menu, images, capture }: Frame = {}): Promise<void> {
     if (menu) {
       const ids = new Set<number>()
       menu = menu.filter(([id]) => (ids.has(id) ? false : (ids.add(id), true))).slice(0, 10).map(([id, name]) => [id, menuLabel(name)])
     }
-    // The menu and picture are only applied when the page is rebuilt, so a change to either is a new layout.
-    const signature = `${nextLayout}|${menu ? menu.map(([id, name]) => `${id}=${name}`).join(',') : ''}|${image?.key ?? ''}`
-    // Past the container limit the firmware rejects the whole page and keeps showing the old one, so
-    // shed the least important layers instead.
+    const imageList = images ?? []
+    const list = typeof capture === 'object' ? capture : undefined
+    const reserved = imageList.length + (list ? 1 : 0) + (capture ? 0 : 1)
+    const room = Math.max(1, MAX_CONTAINERS - reserved)
     const boxes = [...nextBoxes]
     for (const slot of SHED_ORDER) {
-      if (boxes.length <= MAX_TEXT_BOXES) break
+      if (boxes.length <= room) break
       const at = boxes.findIndex(b => b.slot === slot)
       if (at >= 0) boxes.splice(at, 1)
     }
-    if (boxes.length > MAX_TEXT_BOXES) console.error('[t3-g2] too many containers on', nextLayout, boxes.length)
-    this.latest = { layout: signature, boxes, menu, image }
+    if (boxes.length > room) console.error('[t3-g2] too many containers on', nextLayout, boxes.length)
+
+    // Image geometry is part of layout; image pixel hashes are diffed in-place via updateImageRawData.
+    const signature = [
+      nextLayout,
+      boxes.map(b => `${b.slot}@${b.x},${b.y},${b.w},${b.h}:${b.borderWidth ?? 0}/${b.borderColor ?? 0}/${b.borderRadius ?? 0}/${b.paddingLength ?? 0}`).join(' '),
+      menu ? menu.map(([id, name]) => `${id}=${name}`).join(',') : '',
+      imageList.map(im => `${im.id}@${im.x},${im.y},${im.w},${im.h}`).join(';'),
+      list ? `list@${list.x},${list.y},${list.w},${list.h}:${list.itemWidth ?? LIST_ITEM_W}:${list.items.join('\u0001')}` : capture ?? 'input',
+    ].join('|')
+
+    this.latest = { layout: signature, boxes, menu, images: imageList, capture }
     this.rendering = this.rendering.catch(() => {}).then(async () => {
       const frame = this.latest
       if (!frame) return
       this.latest = null
-      const { layout, boxes, menu, image } = frame
+      const { layout, boxes, menu, images = [], capture } = frame
+      const textOf = (box: Box) => fitBytes(box.text || ' ', MAX_TEXT_BYTES)
+
       if (layout === this.layout && this.created) {
         for (const box of boxes) {
-          const text = box.text || ' '
+          const text = textOf(box)
           if (this.sent.get(box.slot) === text && this.bright.get(box.slot) === box.brightness) continue
           this.sent.set(box.slot, text)
           this.bright.set(box.slot, box.brightness)
@@ -307,43 +356,70 @@ export class GlassesController {
             containerID: id, containerName: name, content: text, textColor: box.brightness,
           })).catch(() => false)
         }
+        // Push only changed optical tiles, serialized over BLE.
+        for (const tile of images) {
+          if (this.sentImages.get(tile.id) === tile.key) continue
+          await this.bridge.updateImageRawData(new this.sdk.ImageRawDataUpdate({
+            containerID: tile.id, containerName: tile.name, imageData: tile.png,
+          })).catch(() => undefined)
+          this.sentImages.set(tile.id, tile.key)
+        }
         return
       }
+
       this.layout = layout
       this.sent.clear()
       this.bright.clear()
-      // Input goes to an empty full-screen layer underneath everything. The firmware animates a
-      // scroll "bounce" on whichever container captures swipes; with nothing in it, nothing moves.
-      const input = new this.sdk.TextContainerProperty({
+      this.sentImages.clear()
+
+      const input = capture ? [] : [new this.sdk.TextContainerProperty({
         xPosition: 0, yPosition: 0, width: FULL_W, height: 288, containerID: C.input[0], containerName: C.input[1],
         content: ' ', isEventCapture: 1, paddingLength: 0, borderWidth: 0,
-      })
-      const textObject = [input, ...boxes.map(box => {
+      })]
+      const textObject = [...input, ...boxes.map(box => {
         const [id, name] = C[box.slot]
-        const text = box.text || ' '
+        const text = textOf(box)
         this.sent.set(box.slot, text)
         this.bright.set(box.slot, box.brightness)
         return new this.sdk.TextContainerProperty({
           xPosition: box.x, yPosition: box.y, width: box.w, height: box.h,
           containerID: id, containerName: name, content: text, textColor: box.brightness,
-          isEventCapture: 0, paddingLength: 0, borderWidth: 0,
+          isEventCapture: box.slot === capture ? 1 : 0,
+          paddingLength: box.paddingLength ?? 0,
+          borderWidth: box.borderWidth ?? 0,
+          ...(box.borderColor !== undefined ? { borderColor: box.borderColor } : {}),
+          ...(box.borderRadius !== undefined ? { borderRadius: box.borderRadius } : {}),
         })
       })]
-      // The menu is replaced wholesale on every rebuild, so each screen declares its own.
+      const shownList = typeof capture === 'object' ? capture : undefined
+      const listObject = shownList ? [new this.sdk.ListContainerProperty({
+        xPosition: shownList.x, yPosition: shownList.y, width: shownList.w, height: shownList.h,
+        containerID: LIST_ID, containerName: LIST_NAME, isEventCapture: 1, paddingLength: 0, borderWidth: 0,
+        ...(shownList.borderRadius !== undefined ? { borderRadius: shownList.borderRadius } : {}),
+        itemContainer: new this.sdk.ListItemContainerProperty({
+          itemCount: shownList.items.length,
+          itemWidth: shownList.itemWidth ?? LIST_ITEM_W,
+          isItemSelectBorderEn: 1,
+          itemName: shownList.items,
+        }),
+      })] : undefined
       const menuObject = menu
         ? new this.sdk.MenuContainerProperty({ menuItems: menu.map(([itemID, itemName]) => new this.sdk.MenuItemProperty({ itemID, itemName })) })
         : undefined
-      const imageObject = image ? [new this.sdk.ImageContainerProperty({
-        xPosition: image.x, yPosition: image.y, width: image.w, height: image.h, containerID: IMAGE_ID, containerName: IMAGE_NAME,
-      })] : undefined
+      const imageObject = images.length ? images.map(im => new this.sdk.ImageContainerProperty({
+        xPosition: im.x, yPosition: im.y, width: im.w, height: im.h, containerID: im.id, containerName: im.name,
+      })) : undefined
       const page = {
-        containerTotalNum: textObject.length + (imageObject?.length ?? 0), textObject,
-        ...(imageObject ? { imageObject } : {}), ...(menuObject ? { menuObject } : {}),
+        containerTotalNum: textObject.length + (imageObject?.length ?? 0) + (listObject?.length ?? 0),
+        textObject,
+        ...(listObject ? { listObject } : {}),
+        ...(imageObject ? { imageObject } : {}),
+        ...(menuObject ? { menuObject } : {}),
       }
+
       let shown = true
       if (!this.created) {
         const result = await this.bridge.createStartUpPageContainer(new this.sdk.CreateStartUpPageContainer(page))
-        // A reloaded WebView already owns a page; replace it instead.
         this.created = result === 0 || await this.bridge.rebuildPageContainer(new this.sdk.RebuildPageContainer(page))
         shown = this.created
         if (!this.created) console.error('[t3-g2] could not create the glasses page', result)
@@ -351,26 +427,47 @@ export class GlassesController {
         console.error('[t3-g2] page rebuild rejected', layout)
         shown = false
       }
-      // The old page is still up if the glasses refused this one. Forget that this layout is showing, so
-      // the next frame rebuilds instead of writing new text into the wrong page.
       if (!shown) { this.layout = ''; return }
-      if (image) await this.bridge.updateImageRawData(new this.sdk.ImageRawDataUpdate({ containerID: IMAGE_ID, containerName: IMAGE_NAME, imageData: image.png })).catch(() => undefined)
+
+      if (images.length) {
+        // Hardware-verified BLE pacing: wait >= 75 ms after rebuildPageContainer before pushing images.
+        await sleep(IMAGE_SETTLE_MS)
+        for (const tile of images) {
+          await this.bridge.updateImageRawData(new this.sdk.ImageRawDataUpdate({
+            containerID: tile.id, containerName: tile.name, imageData: tile.png,
+          })).catch(() => undefined)
+          this.sentImages.set(tile.id, tile.key)
+        }
+      }
     })
     return this.rendering
   }
 
-  /** Dim track and bright thumb, overlaid. */
-  private barBoxes(bar: { track: string; thumb: string }, y: number, h: number): Box[] {
-    return [
-      { slot: 'bar', x: FULL_W - BAR_W, y, w: BAR_W, h, text: bar.track, brightness: 1 },
-      { slot: 'thumb', x: FULL_W - BAR_W, y, w: BAR_W, h, text: bar.thumb, brightness: BRIGHT },
-    ]
+  private rewrite(slot: Slot) {
+    this.sent.delete(slot)
+  }
+
+  /** Lazily renders and caches optical hero graphics so render() stays instant and non-blocking. */
+  private heroTiles(slotKey: string, sig: string, build: () => Promise<OpticalTile[]>): OpticalTile[] {
+    const cached = this.heroCache.get(slotKey)
+    if (cached?.sig === sig) return cached.tiles ?? []
+    const prevTiles = cached?.tiles ?? []
+    this.heroCache.set(slotKey, { sig, tiles: prevTiles.length ? prevTiles : null })
+    void build().then(tiles => {
+      if (this.heroCache.get(slotKey)?.sig !== sig) return
+      this.heroCache.set(slotKey, { sig, tiles })
+      if (tiles.length) this.scheduleRender()
+    }).catch(() => {})
+    return prevTiles
   }
 
   private showMessage(title: string, body: string) {
     return this.draw(`message:${title}:${body}`, [
-      { slot: 'head', x: 0, y: rowY(0), w: FULL_W, h: rowsH(1), text: title, brightness: BRIGHT },
-      { slot: 'body', x: 0, y: rowY(1), w: FULL_W, h: rowsH(9), text: body, brightness: MID },
+      { slot: 'head', x: MARGIN_X, y: rowY(0), w: CONTENT_W, h: rowsH(1), text: title, brightness: BRIGHT },
+      {
+        slot: 'body', x: MARGIN_X, y: 38, w: CONTENT_W, h: 224, text: body, brightness: MID,
+        borderWidth: 1, borderColor: 6, borderRadius: 8, paddingLength: 14,
+      },
     ])
   }
 
@@ -380,61 +477,12 @@ export class GlassesController {
   }
 
   private refresh() {
+    if (this.hold) return this.renderHeard()
     if (this.screen === 'answer') return this.renderAnswer()
     if (this.screen === 'list') return this.renderList()
+    if (this.screen === 'rich') return this.renderRich()
     if (this.screen === 'thread') return this.renderThread()
     if (this.screen === 'compose') return this.renderCompose()
-  }
-
-  // --- list --------------------------------------------------------------------------------
-
-  private rows(): ListRow[] {
-    const { listFields } = this.fleet.state.settings
-    const several = this.fleet.state.machines.length > 1
-    const detail = (t: PinnedThread) => listDetail(listFields, t, this.machineOf(t)?.glance(t.id), several)
-    return buildRows(this.threads, this.unread, Date.now(), detail, this.loaded, this.page === 'chats' ? undefined : this.pinnedList.length)
-  }
-
-  /** Tells each machine which threads the list is showing, so it can follow what they are doing. */
-  private watchVisible() {
-    const { listFields } = this.fleet.state.settings
-    const wants = { activity: listFields.includes('activity'), reply: listFields.includes('reply') }
-    // Rows are `+ New thread` then the threads; keep a little beyond the window so scrolling is instant.
-    const shown = this.threads.slice(0, this.loaded).slice(Math.max(0, this.listTop - 1), this.listTop + LIST_ROWS + 1)
-    for (const machine of this.fleet.state.machines) {
-      const machineObject = this.fleet.machine(machine.id)
-      machineObject?.watch(wants.activity || wants.reply ? shown.filter(t => t.machineId === machine.id) : [], wants)
-    }
-  }
-
-  private cursor(rows: ListRow[]): number {
-    const at = rows.findIndex(r => r.key === this.cursorKey)
-    return at < 0 ? 0 : at
-  }
-
-  private renderList() {
-    if (this.page === 'dashboard') return this.renderDashboard()
-    if (this.page === 'usage') return this.renderUsage()
-    if (this.page === 'tasks') return this.renderTasks()
-    if (this.page && isThreadPage(this.page)) return this.renderThreadPage(this.page)
-    this.closePageStream()
-    this.watchVisible()
-    const rows = this.rows()
-    const cursor = this.cursor(rows)
-    this.listTop = listStart(rows.length, cursor, this.listTop)
-    const bar = scrollbar(this.threads.length + 1 + (this.otherList.length ? 1 : 0), this.listTop, LIST_ROWS)
-    const width = FULL_W - (bar.thumb ? BAR_W + 4 : 0)
-    const { dim, bright } = listLayers(rows, cursor, this.listTop, width)
-    const machines = this.fleet.state.machines.map(m => ({ label: m.label, connected: m.link === 'live' }))
-    const left = this.page === 'chats' ? chatsHeader(this.otherList, this.unread) : listHeader(this.pinnedList, machines).left
-    const head = this.headerBoxes(left)
-    return this.draw(`list:${bar.thumb ? 'bar' : 'nobar'}:${head.key}`, [
-      ...head.boxes,
-      // Two layers at the same position: the selected row is bright, the rest dim.
-      { slot: 'body', x: 0, y: rowY(1), w: width, h: rowsH(LIST_ROWS), text: dim, brightness: 1 },
-      { slot: 'selected', x: 0, y: rowY(1), w: width, h: rowsH(LIST_ROWS), text: bright, brightness: BRIGHT },
-      ...(bar.thumb ? this.barBoxes(bar, rowY(1), rowsH(LIST_ROWS)) : []),
-    ], [...this.alertMenu(), ...this.pageMenu(), [MENU_JUMP_TOP, 'Jump to top'], [MENU_NEW_PAGE, 'New page by voice']])
   }
 
   // --- pages -------------------------------------------------------------------------------
@@ -450,38 +498,40 @@ export class GlassesController {
     return PAGES.find(p => p.value === page)?.label ?? page
   }
 
-  /** The header row every page shares: an alert or the page's own summary, then the page dots and the time. */
-  private headerBoxes(left: string): { key: string; boxes: Box[] } {
-    const alert = this.activeAlert()
+  private renderList() {
+    if (this.page === 'dashboard') return this.renderDashboard()
+    if (this.page === 'usage') return this.usageDriver ? this.renderAccounts(this.usageDriver) : this.renderUsage()
+    if (this.page === 'tasks') return this.renderTasks()
+    if (this.page && isThreadPage(this.page)) return this.renderThreadPage(this.page)
+    return this.renderThreads()
+  }
+
+  private summary(widthPx: number): string {
     const offline = this.fleet.state.machines.filter(m => m.link !== 'live')
     const spent = todaySpend(this.pageMachines())
     const budget = this.fleet.state.settings.dailyBudget
     const warnings = [
       overBudget(spent, budget) ? `$ ${money(spent ?? 0)} of $${budget}` : '',
-      offline.length ? `${MARK.done} ${offline.length === 1 ? offline[0].label : `${offline.length} machines`} offline` : '',
-    ].filter(Boolean)
-    const dots = this.pages.length > 1 ? pageDots(this.pages, this.page ?? '') : ''
-    const time = formatClock(new Date(), this.fleet.state.settings.clock)
-    const right = [dots, time].filter(Boolean).join('   ')
-    // A fixed width, so the page is not rebuilt as the minutes change the clock's text.
-    const rightW = (dots ? textWidth(dots) + SAFETY_PX + 16 : 0) + (time ? CLOCK_W : 0)
-    const text = alert ? alert.text : [left, ...warnings].filter(Boolean).join('   ')
-    return {
-      key: String(rightW),
-      boxes: [
-        { slot: 'head', x: 0, y: rowY(0), w: FULL_W - rightW, h: rowsH(1), text: fitWidth(text, FULL_W - rightW - 8), brightness: BRIGHT },
-        ...(right ? [{ slot: 'side' as const, x: FULL_W - rightW, y: rowY(0), w: rightW, h: rowsH(1), text: alignRight(right, rightW), brightness: DIM }] : []),
-      ],
-    }
+      offline.length ? `${offline.length === 1 ? offline[0].label : `${offline.length} machines`} offline` : '',
+    ].filter(Boolean).map(w => `   ${w}`).join('')
+    return glanceText(glance([...this.pinnedList, ...this.otherList], this.unread), widthPx - textWidth(warnings)) + warnings
   }
 
-  /** Menu entries that switch page; the current page is marked. */
+  /** Clean Even-OS top header aligned to our 16 px margin grid (`CONTENT_W = 544`). */
+  private headerBoxes(name: string, note = ''): Box[] {
+    const side = headerSide(name, formatClock(new Date(), this.fleet.state.settings.clock))
+    const leftW = CONTENT_W - side.widthPx
+    const text = this.activeAlert()?.text || note || this.summary(leftW - 8)
+    return [
+      { slot: 'head', x: MARGIN_X, y: rowY(0), w: leftW, h: rowsH(1), text: clipWidth(text, leftW - 6), brightness: BRIGHT },
+      { slot: 'side', x: MARGIN_X + leftW, y: rowY(0), w: side.widthPx, h: rowsH(1), text: side.text, brightness: DIM },
+    ]
+  }
+
   private pageMenu(): Array<[number, string]> {
-    if (this.pages.length < 2) return []
-    return this.pages.slice(0, 6).map((page, i) => [MENU_PAGE + i, `${page === this.page ? '● ' : ''}${this.pageLabel(page)}`])
+    return this.pages.flatMap((page, i): Array<[number, string]> => (page === this.page ? [] : [[MENU_PAGE + i, this.pageLabel(page)]]))
   }
 
-  /** Stops following the threads a list or the dashboard was showing; the next page says what it needs. */
   private unwatchAll() {
     for (const m of this.fleet.state.machines) this.fleet.machine(m.id)?.watch([], { activity: false, reply: false })
   }
@@ -490,33 +540,33 @@ export class GlassesController {
     if (!this.pages.includes(page)) return
     this.unwatchAll()
     this.page = page
-    this.cursorKey = 'new'
-    this.listTop = 0
-    this.loaded = PAGE_SIZE
-    this.pageTop = 0
-    this.pageCursor = 0
-    this.armed = null
-    this.usageDriver = null
+    this.resetPage()
     this.screen = 'list'
     this.clearNotice()
     this.refreshInsights()
     void this.renderList()
   }
 
+  private resetPage() {
+    this.listWindow = 0
+    this.shownList = null
+    this.pageChunks = { key: '', chunks: [], at: 0 }
+    this.pageTop = 0
+    this.armed = null
+    this.usageDriver = null
+    this.chosenTask = null
+    this.chosenDashAsk = null
+  }
+
   private pageMachines(): PageMachine[] {
     const showPerModel = this.fleet.state.settings.perModelLimits
     return this.fleet.state.machines.map(m => {
       const insights = this.fleet.machine(m.id)?.insights ?? { limits: null, usage: null, host: null, scheduled: null }
-      // Limits for a single model are left out everywhere (pools, free counts, warnings) when switched off.
       const limits = insights.limits && !isMissing(insights.limits) ? visibleLimits(insights.limits, showPerModel) : insights.limits
       return { id: m.id, label: m.label, online: m.link === 'live', insights: { ...insights, limits } }
     })
   }
 
-  /**
-   * Keeps the numbers behind the pages and alerts fresh. A page being looked at refreshes what it shows;
-   * otherwise only what an alert or the budget needs, and only if that is switched on.
-   */
   private refreshInsights() {
     if (this.fleet.state.phase !== 'ready') return
     const { alerts, dailyBudget } = this.fleet.state.settings
@@ -532,60 +582,116 @@ export class GlassesController {
     for (const m of this.fleet.state.machines) this.fleet.machine(m.id)?.refreshInsights(false, [...parts])
   }
 
-  /** A page of lines (dashboard, usage, a thread page): dim and normal lines, an optional bright choice, a status row. */
-  private drawPage(kind: string, left: string, lines: PageLine[], selected: string | null, status: { text: string; brightness: number }, menu: Array<[number, string]>, image?: ImageSlot) {
-    const cursorLine = selected ? lines.findIndex(l => l.select === selected) : -1
-    this.pageTop = pageWindow(lines, this.pageTop, PAGE_ROWS, cursorLine)
+  // --- native full-width pill lists ------------------------------------------------------------
+
+  private drawList(
+    name: string,
+    note: string,
+    fresh: () => Omit<ShownList, 'key'> & { window: number },
+    still: (shown: ShownList) => boolean,
+    menu: Array<[number, string]>,
+    opts: { y?: number; maxRows?: number; images?: OpticalTile[]; footer?: { text: string; brightness: number }; layoutKey?: string } = {},
+  ) {
+    const page = opts.layoutKey ?? `${this.page}:${this.usageDriver ?? ''}`
+    const shown = this.shownList
+    if (!shown || shown.key !== `${page}#${this.listWindow}` || !still(shown)) {
+      const { window, ...list } = fresh()
+      this.listWindow = window
+      this.shownList = { key: `${page}#${window}`, ...list }
+    }
+    const items = this.shownList!.items
+    const y = opts.y ?? LIST_Y
+    const maxRows = opts.maxRows ?? LIST_ROWS
+    const box: ListBox = {
+      x: MARGIN_X, y, w: CONTENT_W, h: Math.min(maxRows, items.length) * LIST_PITCH,
+      items: items.map(i => i.label), itemWidth: LIST_ITEM_W,
+    }
+    const boxes: Box[] = [
+      ...this.headerBoxes(name, note),
+      ...(opts.footer ? [{
+        slot: 'status' as const, x: MARGIN_X, y: 257, w: CONTENT_W, h: 28,
+        text: clipWidth(opts.footer.text, CONTENT_W - 4), brightness: opts.footer.brightness,
+      }] : []),
+    ]
+    return this.draw(`list:${page}`, boxes, { menu, images: opts.images, capture: box })
+  }
+
+  private tappedItem(event: EvenHubEvent): ListItem | null {
+    const list = event.listEvent
+    if (!list || !this.shownList) return null
+    const { items } = this.shownList
+    const byIndex = items[list.currentSelectItemIndex ?? 0]
+    const name = list.currentSelectItemName?.trim()
+    if (!name || byIndex?.label.trim() === name) return byIndex ?? null
+    return items.find(i => i.label.trim() === name) ?? null
+  }
+
+  private moreItems() {
+    this.listWindow++
+    this.shownList = null
+    void this.renderList()
+  }
+
+  /** Pinned or Chats: Even News-style full-width rounded pill list, urgent items first. */
+  private renderThreads() {
+    this.closePageStream()
+    const threads = this.threads
+    const asks = new Set(threads.filter(isAsking).map(keyOf))
+    const fresh = () => {
+      const { listFields } = this.fleet.state.settings
+      const several = this.fleet.state.machines.length > 1
+      const now = Date.now()
+      const items = threadItems(threads, t => threadItem(t, this.unread(t), now, listDetail(listFields, t, several)), this.page === 'chats' ? threads.length : this.pinnedList.length)
+      return { ...listWindow(items, this.listWindow, [NEW_ITEM]), asks, signature: String(threads.length > 0) }
+    }
+    const still = (shown: ShownList) => [...asks].every(k => shown.asks.has(k)) && shown.signature === String(threads.length > 0)
+    if (this.shownList && !still(this.shownList)) this.listWindow = 0
+    return this.drawList(
+      this.pageLabel(this.page ?? 'pinned'),
+      this.notice,
+      fresh,
+      still,
+      [[MENU_NEW_THREAD, 'New thread'], [MENU_NEW_PAGE, 'New page by voice'], ...this.pageMenu()],
+    )
+  }
+
+  private tapThreads(item: ListItem) {
+    if (item.key === NEW_KEY) return void this.openCompose()
+    if (item.key === MORE_KEY) return this.moreItems()
+    if (item.key === SEP_KEY) return
+    const thread = this.threads.find(t => keyOf(t) === item.key)
+    if (thread) return void this.open(thread)
+    this.shownList = null
+    void this.renderList()
+  }
+
+  // --- fallback text card page (empty states / short custom thread pages) ----------------------
+
+  private drawPage(kind: string, name: string, lines: PageLine[], status: { text: string; brightness: number }, menu: Array<[number, string]>, images?: OpticalTile[]) {
+    this.pageTop = pageWindow(lines.length, this.pageTop, PAGE_ROWS, -1)
     const shown = lines.slice(this.pageTop, this.pageTop + PAGE_ROWS)
-    const bar = scrollbar(lines.length, this.pageTop, PAGE_ROWS)
-    const width = image ? image.x - 8 : FULL_W - (bar.thumb ? BAR_W + 4 : 0)
-    const chosen = (l: PageLine) => selected !== null && l.select === selected
-    const layer = (keep: (l: PageLine) => boolean) => shown.map(l => (keep(l) ? clipWidth(l.text, width - 6) : '')).join('\n')
-    const head = this.headerBoxes(left)
-    // Containers are scarce (see MAX_TEXT_BOXES): the highlight layer is only there when something can be
-    // chosen, and the dim layer folds into the main one when a scrollbar needs the room.
-    const choosable = selected !== null
-    const foldDim = bar.thumb && choosable
-    const hasDim = !foldDim && lines.some(l => l.dim)
-    return this.draw(`page:${kind}:${bar.thumb ? 'bar' : 'nobar'}:${choosable ? 'sel' : 'view'}:${hasDim ? 'dim' : 'flat'}:${head.key}`, [
-      ...head.boxes,
-      // With a choice on the page, everything else steps down so the highlighted line stands out.
-      { slot: 'body', x: 0, y: rowY(1), w: width, h: rowsH(PAGE_ROWS), text: layer(l => !chosen(l) && (foldDim || !l.dim)), brightness: choosable ? DIM : MID },
-      ...(hasDim ? [{ slot: 'prompt' as const, x: 0, y: rowY(1), w: width, h: rowsH(PAGE_ROWS), text: layer(l => !chosen(l) && Boolean(l.dim)), brightness: 1 }] : []),
-      ...(choosable ? [{ slot: 'selected' as const, x: 0, y: rowY(1), w: width, h: rowsH(PAGE_ROWS), text: layer(chosen), brightness: BRIGHT }] : []),
-      ...(bar.thumb ? this.barBoxes(bar, rowY(1), rowsH(PAGE_ROWS)) : []),
-      { slot: 'status', x: 0, y: rowY(1 + PAGE_ROWS), w: FULL_W, h: rowsH(1), text: fitWidth(status.text, FULL_W - 4), brightness: status.brightness },
-    ], menu, image)
+    const firstImg = images?.[0]
+    const cardW = firstImg && firstImg.y === 36 && firstImg.x > MARGIN_X + 120 ? firstImg.x - MARGIN_X - 10 : CONTENT_W
+    const text = shown.map(l => clipWidth(l.text, cardW - 24)).join('\n')
+    return this.draw(`page:${kind}`, [
+      ...this.headerBoxes(name),
+      {
+        slot: 'body', x: MARGIN_X, y: 36, w: cardW, h: 218, text, brightness: MID,
+        borderWidth: 1, borderColor: 5, borderRadius: 8, paddingLength: 10,
+      },
+      { slot: 'status', x: MARGIN_X, y: 258, w: CONTENT_W, h: 26, text: clipWidth(status.text, CONTENT_W - 4), brightness: status.brightness },
+    ], { menu, images })
   }
 
   private pageNotice(fallback: string) {
     return this.notice ? { text: this.notice, brightness: BRIGHT } : { text: fallback, brightness: DIM }
   }
 
-  /** The lines of the page being shown, for working out what can be chosen. */
-  private pageLines(): PageLine[] {
-    if (this.page === 'dashboard') return dashboardLines(this.dashboardInput()).slice(1)
-    if (this.page === 'tasks') return taskLines(this.pageMachines(), Date.now())
-    return usageLines(this.pageMachines(), Date.now(), this.usageDriver)
-  }
-
-  private choices(lines: PageLine[]): string[] {
-    return [...new Set(lines.flatMap(l => (l.select ? [l.select] : [])))]
-  }
-
-  /** The key of the highlighted choice, keeping the cursor inside the list. */
-  private chosenKey(lines: PageLine[]): string | null {
-    const keys = this.choices(lines)
-    this.pageCursor = Math.max(0, Math.min(this.pageCursor, keys.length - 1))
-    return keys[this.pageCursor] ?? null
-  }
-
-  // --- dashboard ----------------------------------------------------------------------------
+  // --- dashboard (3 sleek rounded glance cards + native smooth action list) --------------------
 
   private dashboardInput() {
-    const all = [...this.pinnedList, ...this.otherList]
     return {
-      threads: all, unread: this.unread, now: Date.now(), machines: this.pageMachines(),
+      threads: [...this.pinnedList, ...this.otherList], now: Date.now(), machines: this.pageMachines(),
       budget: this.fleet.state.settings.dailyBudget, actions: this.fleet.state.settings.dashboardActions,
       step: (t: PinnedThread) => this.machineOf(t)?.glance(t.id)?.step ?? null,
       request: (t: PinnedThread) => this.machineOf(t)?.glance(t.id)?.request ?? null,
@@ -595,51 +701,74 @@ export class GlassesController {
   private renderDashboard() {
     this.closePageStream()
     const input = this.dashboardInput()
-    // Follow the threads that are working or asking, so the dashboard can say what each is doing.
     for (const m of this.fleet.state.machines) {
       const busy = input.threads.filter(t => t.machineId === m.id && (isBusy(t.status) || t.needsInput))
       this.fleet.machine(m.id)?.watch(busy.slice(0, 6), { activity: true, reply: false })
     }
-    const [summary, ...lines] = dashboardLines(input)
-    const selected = this.chosenKey(lines)
-    const asking = selected ? input.threads.find(t => askKey(t) === selected) : undefined
-    const request = asking ? input.request(asking) : null
-    const status = this.armed?.kind === 'allow' && asking
-      ? { text: `tap again to allow · swipe: cancel · menu: deny`, brightness: BRIGHT }
-      : this.notice ? this.pageNotice('')
-      : asking ? this.pageNotice(request?.kind === 'approval' ? 'tap twice: allow · menu: deny' : 'tap: open and answer')
-      : this.pageNotice('tap+hold: pages')
-    // The summary ("★ 2 need you ▶ 1 running") is the header; the page needs no title.
-    const actions: Array<[number, string]> = request?.kind === 'approval' ? [[MENU_ALLOW, 'Allow'], [MENU_DENY, 'Deny']] : []
-    return this.drawPage('dashboard', summary.text, lines, selected, status, [...this.alertMenu(), ...actions, ...this.pageMenu(), [MENU_REFRESH, 'Refresh']])
+    const primaryMachine = input.machines[0]
+    const hostVal = primaryMachine?.insights.host
+    const heroInput = {
+      counts: glance(input.threads, this.unread),
+      meters: meterSummaries(usageAccounts(input.machines), input.now),
+      todayCostUsd: todaySpend(input.machines),
+      hostLabel: primaryMachine?.label ?? 'Mac',
+      hostOnline: primaryMachine?.online ?? false,
+      host: hostVal && !isMissing(hostVal) ? hostVal : null,
+    }
+    const tiles = this.heroTiles('dashboard', dashboardHeroSignature(heroInput), () => renderDashboardHero(heroInput))
+    const items = dashboardItems(input)
+    const sig = items.map(i => i.key).join('|')
+    const asks = new Set(input.threads.filter(isAsking).map(keyOf))
+    const approvals = input.threads.some(t => input.actions && isAsking(t) && input.request(t)?.kind === 'approval')
+    const actions: Array<[number, string]> = approvals ? [[MENU_ALLOW, 'Allow'], [MENU_DENY, 'Deny']] : []
+    const footer = this.armed?.kind === 'allow'
+      ? { text: 'tap again: allow · menu: deny', brightness: BRIGHT }
+      : this.pageNotice('tap: open or answer · menu: pages')
+    return this.drawList(
+      'Dashboard',
+      this.notice,
+      () => ({ ...listWindow(items, this.listWindow), asks, signature: sig }),
+      shown => shown.signature === sig,
+      [...this.alertMenu(), ...actions, [MENU_REFRESH, 'Refresh'], ...this.pageMenu()],
+      { y: 134, maxRows: 3, images: tiles, footer, layoutKey: 'dashboard' },
+    )
   }
 
-  /** The thread on the dashboard's highlighted line, with what it is waiting on. */
-  private askedThread() {
+  private async tapDashboard(item: ListItem) {
+    if (item.key === MORE_KEY) return this.moreItems()
+    if (item.key === OPEN_USAGE_KEY) return this.switchPage('usage')
+    if (item.key === OPEN_TASKS_KEY) return this.switchPage('tasks')
     const input = this.dashboardInput()
-    const [, ...lines] = dashboardLines(input)
-    const key = this.chosenKey(lines)
-    const thread = key ? input.threads.find(t => askKey(t) === key) : undefined
-    return thread ? { thread, key: key!, request: input.request(thread), machine: this.machineOf(thread) } : null
+    if (item.key.startsWith('run:')) {
+      const thread = input.threads.find(t => runKey(t) === item.key)
+      if (thread) return void this.open(thread)
+      return
+    }
+    if (item.key.startsWith('ask:')) {
+      const thread = input.threads.find(t => askKey(t) === item.key)
+      if (!thread) return
+      this.chosenDashAsk = item.key
+      const request = input.request(thread)
+      const machine = this.machineOf(thread)
+      if (!input.actions || request?.kind !== 'approval') return void this.open(thread)
+      if (this.armed?.kind !== 'allow' || this.armed.key !== item.key) {
+        this.armed = { kind: 'allow', key: item.key }
+        return void this.renderDashboard()
+      }
+      this.armed = null
+      await this.answerApproval(thread, request, machine, 'allow')
+    }
   }
 
-  /** First tap on an approval asks, second allows; a question opens its thread. */
-  private async tapDashboard() {
-    const asked = this.askedThread()
-    if (!asked) return
-    const { thread, key, request, machine } = asked
-    if (request?.kind !== 'approval') return void this.open(thread)
-    if (this.armed?.kind !== 'allow' || this.armed.key !== key) { this.armed = { kind: 'allow', key }; return void this.renderDashboard() }
-    this.armed = null
-    await this.answerApproval(thread, request, machine, 'allow')
-  }
-
-  /** Allow or deny from the menu: an explicit choice, so no second tap. */
   private async decideDashboard(which: 'allow' | 'deny') {
-    const asked = this.askedThread()
-    if (!asked || asked.request?.kind !== 'approval') return
+    const input = this.dashboardInput()
+    const key = this.chosenDashAsk ?? dashboardItems(input).find(i => i.key.startsWith('ask:'))?.key
+    const thread = key ? input.threads.find(t => askKey(t) === key) : undefined
+    if (!thread) return
+    const request = input.request(thread)
+    if (request?.kind !== 'approval') return this.showNotice('That one asks a question: tap to answer it.', 3000)
     this.armed = null
-    await this.answerApproval(asked.thread, asked.request, asked.machine, which)
+    await this.answerApproval(thread, request, this.machineOf(thread), which)
   }
 
   private async answerApproval(thread: PinnedThread, request: Extract<PendingRequest, { kind: 'approval' }>, machine: Machine | undefined, which: 'allow' | 'deny') {
@@ -647,55 +776,88 @@ export class GlassesController {
     const decisions = approvalDecisions(request)
     try {
       await machine.respond(thread.id, request.requestId, { decision: decisions[which] })
-      await this.showNotice(`${which === 'allow' ? '● allowed' : '■ denied'}: ${thread.title}`, 4000)
+      this.shownList = null
+      await this.showNotice(`${which === 'allow' ? 'Allowed' : 'Denied'}: ${thread.title}`, 4000)
     } catch (error) {
       await this.showNotice(error, 6000)
     }
   }
 
-  // --- usage ----------------------------------------------------------------------------------
+  // --- usage ("AI Usage Meter": circular ring gauges + 7-day graph + smooth provider list) -----
 
   private renderUsage() {
     this.closePageStream()
+    const now = Date.now()
     const machines = this.pageMachines()
-    const lines = usageLines(machines, Date.now(), this.usageDriver)
-    const selected = this.chosenKey(lines)
-    const account = selected?.startsWith('acct:') ? this.accountFor(selected) : null
-    const status = this.armed?.kind === 'reset' && account
-      ? { text: `tap again to spend a reset credit on ${account.name} (${account.credits} left) · swipe: cancel`, brightness: BRIGHT }
-      : this.notice ? this.pageNotice('')
-      : this.usageDriver ? this.pageNotice(account?.credits ? 'tap: use a reset credit · double tap: back' : 'swipe: accounts · double tap: back')
-      : this.pageNotice(selected ? 'tap: see each account · swipe: next provider' : 'tap+hold: pages')
-    const menu: Array<[number, string]> = [...this.alertMenu(), ...this.pageMenu(), [MENU_REFRESH, 'Refresh'], ...(this.usageDriver ? [[MENU_BACK, 'Back to overview'] as [number, string]] : [])]
-    const title = this.usageDriver ? `${families(usageAccounts(machines)).find(f => f.driver === this.usageDriver)?.provider ?? 'Usage'} accounts` : 'Usage'
-    return this.drawPage(`usage:${this.usageDriver ?? ''}`, title, lines, selected, status, menu)
+    const meters = meterSummaries(usageAccounts(machines), now)
+    const spend = combinedSpendStats(machines)
+    const daily = combinedDailySpend(machines)
+    const heroInput = {
+      meters,
+      todayCostUsd: spend.today,
+      weekCostUsd: spend.week,
+      cachedShare: spend.cachedShare,
+      daily,
+    }
+    const tiles = this.heroTiles('usage', usageHeroSignature(heroInput), () => renderUsageHero(heroInput))
+    const items = usageItems(machines, now)
+    const menu: Array<[number, string]> = [...this.alertMenu(), [MENU_REFRESH, 'Refresh'], ...this.pageMenu()]
+    if (!items.length) {
+      return this.drawPage('usage', 'Usage', [{ text: 'Loading AI usage meters…', dim: true }], this.pageNotice('menu: pages'), menu, tiles)
+    }
+    const sig = items.map(i => `${i.key}:${i.label}`).join('|')
+    return this.drawList(
+      'Usage',
+      this.notice,
+      () => ({ ...listWindow(items, this.listWindow), asks: new Set(), signature: sig }),
+      shown => shown.signature === sig,
+      menu,
+      { y: 176, maxRows: 2, images: tiles, footer: this.pageNotice('swipe: scroll · tap: accounts'), layoutKey: 'usage' },
+    )
+  }
+
+  /** One provider's accounts as a full-width native pill list. Tap twice to spend a reset credit. */
+  private renderAccounts(driver: string) {
+    this.closePageStream()
+    const accounts = usageAccounts(this.pageMachines())
+    const provider = families(accounts).find(f => f.driver === driver)?.provider ?? 'Usage'
+    const menu: Array<[number, string]> = [[MENU_REFRESH, 'Refresh'], ...this.pageMenu()]
+    const items = accountItems(accounts, driver, Date.now())
+    if (!items.length) return this.drawPage(`usage:${driver}`, provider, [{ text: 'No accounts report limits.', dim: true }], this.pageNotice('double tap: back'), menu)
+    const armed = this.armed?.kind === 'reset' ? this.accountFor(this.armed.key) : null
+    const note = armed ? `tap again: reset ${armed.name.split('@')[0]} (${armed.credits} left)` : this.notice
+    const blocked = accounts.filter(a => a.driver === driver).map(a => `${a.key}:${freeAt(a) !== null}`).join('|')
+    return this.drawList(provider, note, () => ({ ...listWindow(items, this.listWindow), asks: new Set(), signature: blocked }), shown => shown.signature === blocked, menu)
   }
 
   private accountFor(key: string): LimitAccount | null {
     return usageAccounts(this.pageMachines()).find(a => accountKey(a.key) === key) ?? null
   }
 
-  /** On the overview a tap opens a provider's accounts; on an account it asks, then spends a reset credit. */
-  private async tapUsage() {
-    const key = this.chosenKey(usageLines(this.pageMachines(), Date.now(), this.usageDriver))
-    if (!key) return
-    if (key.startsWith('fam:')) {
-      this.usageDriver = key.slice(4)
-      this.pageCursor = 0
-      this.pageTop = 0
-      this.armed = null
-      return void this.renderUsage()
-    }
-    const account = this.accountFor(key)
-    if (!account) return
-    const machine = this.fleet.machine(account.machineId)
-    if (!account.credits || !account.reset) return this.showNotice(account.windows.length ? `${account.name}: no reset credits.` : `${account.name}: no limits reported.`, 3000)
-    if (!machine?.canReset) return this.showNotice('Resetting needs providers:manage. Pair again with that scope.', 6000)
-    if (this.armed?.kind !== 'reset' || this.armed.key !== key) { this.armed = { kind: 'reset', key }; return void this.renderUsage() }
+  private tapUsageItem(item: ListItem) {
+    if (item.key === MORE_KEY) return this.moreItems()
+    if (item.key.startsWith(SPEND_KEY)) return void this.showNotice('7-day spend across all paired machines.', 2500)
+    if (!item.key.startsWith('fam:')) return
+    this.usageDriver = item.key.slice(4)
+    this.listWindow = 0
+    this.shownList = null
     this.armed = null
-    await this.showNotice(`resetting ${account.name}…`, 20_000)
+    void this.renderList()
+  }
+
+  private async tapAccount(item: ListItem) {
+    if (item.key === MORE_KEY) return this.moreItems()
+    const account = this.accountFor(item.key)
+    if (!account) { this.shownList = null; return void this.renderList() }
+    const machine = this.fleet.machine(account.machineId)
+    if (!account.credits || !account.reset) return this.showNotice(`${account.name}: no reset credits.`, 3000)
+    if (!machine?.canReset) return this.showNotice('Resetting needs providers:manage. Pair again with that scope.', 6000)
+    if (this.armed?.kind !== 'reset' || this.armed.key !== item.key) { this.armed = { kind: 'reset', key: item.key }; return void this.renderList() }
+    this.armed = null
+    await this.showNotice(`Resetting ${account.name}…`, 20_000)
     try {
       const result = await machine.resetLimit(account.reset)
+      this.shownList = null
       await this.showNotice(result.warning ?? RESET_TEXT[result.outcome], 5000)
     } catch (error) {
       await this.showNotice(error, 6000)
@@ -704,12 +866,9 @@ export class GlassesController {
 
   // --- scheduled tasks ----------------------------------------------------------------------------
 
-  /** The task on the highlighted line, and the machine that owns it. */
-  private selectedTask() {
-    const machines = this.pageMachines()
-    const key = this.chosenKey(taskLines(machines, Date.now()))
+  private taskFor(key: string | null) {
     if (!key) return null
-    for (const m of machines) {
+    for (const m of this.pageMachines()) {
       const tasks = m.insights.scheduled
       const task = tasks && !isMissing(tasks) ? tasks.find(t => taskKey(m.id, t.id) === key) : undefined
       if (task) return { key, task, machine: this.fleet.machine(m.id) }
@@ -719,58 +878,50 @@ export class GlassesController {
 
   private renderTasks() {
     this.closePageStream()
-    const lines = taskLines(this.pageMachines(), Date.now())
-    const selected = this.chosenKey(lines)
-    const chosen = this.selectedTask()
-    const status = this.armed?.kind === 'task' && chosen
-      ? { text: `tap again: run "${chosen.task.title}" now · swipe: cancel`, brightness: BRIGHT }
-      : this.notice ? this.pageNotice('')
-      : chosen ? this.pageNotice(chosen.task.enabled ? 'tap twice: run now · menu: pause' : 'paused · menu: resume')
-      : this.pageNotice('tap+hold: pages')
-    const menu: Array<[number, string]> = [
-      ...this.alertMenu(),
-      ...(chosen ? [[MENU_TASK_RUN, 'Run now'], [MENU_TASK_PAUSE, chosen.task.enabled ? 'Pause' : 'Resume']] as Array<[number, string]> : []),
-      ...this.pageMenu(),
-      [MENU_REFRESH, 'Refresh'],
-    ]
-    return this.drawPage('tasks', 'Scheduled tasks', lines, selected, status, menu)
+    const machines = this.pageMachines()
+    const menu: Array<[number, string]> = [[MENU_TASK_PAUSE, 'Pause or resume'], [MENU_REFRESH, 'Refresh'], ...this.pageMenu()]
+    const items = taskItems(machines, Date.now())
+    if (!items.length) return this.drawPage('tasks', 'Tasks', taskNotes(machines), this.pageNotice('menu: pages'), menu)
+    const armed = this.armed?.kind === 'task' ? this.taskFor(this.armed.key) : null
+    const note = armed ? `tap again: run ${armed.task.title} now` : this.notice
+    const signature = taskSignature(machines)
+    return this.drawList('Tasks', note, () => ({ ...listWindow(items, this.listWindow), asks: new Set(), signature }), shown => shown.signature === signature, menu)
   }
 
-  private async tapTasks() {
-    const chosen = this.selectedTask()
-    if (!chosen) return
-    if (!chosen.task.enabled) return this.showNotice('Paused. Resume it from the menu.', 3000)
-    if (this.armed?.kind !== 'task' || this.armed.key !== chosen.key) { this.armed = { kind: 'task', key: chosen.key }; return void this.renderTasks() }
+  private async tapTasks(item: ListItem) {
+    if (item.key === MORE_KEY) return this.moreItems()
+    const chosen = this.taskFor(item.key)
+    if (!chosen) { this.shownList = null; return void this.renderList() }
+    this.chosenTask = item.key
+    if (!chosen.task.enabled) return this.showNotice(`${chosen.task.title} is paused. menu: resume`, 4000)
+    if (this.armed?.kind !== 'task' || this.armed.key !== item.key) { this.armed = { kind: 'task', key: item.key }; return void this.renderList() }
     this.armed = null
-    await this.runSelectedTask()
-  }
-
-  private async runSelectedTask() {
-    const chosen = this.selectedTask()
-    if (!chosen?.machine) return
+    if (!chosen.machine) return
     if (!chosen.machine.canOperateTasks) return this.showNotice('Running tasks needs operate access. Pair again with it.', 6000)
     try {
       await chosen.machine.runTask(chosen.task.id)
-      await this.showNotice(`● started: ${chosen.task.title}`, 4000)
+      this.shownList = null
+      await this.showNotice(`Started: ${chosen.task.title}`, 4000)
     } catch (error) {
       await this.showNotice(error, 6000)
     }
   }
 
-  private async toggleSelectedTask() {
-    const chosen = this.selectedTask()
-    if (!chosen?.machine) return
+  private async toggleChosenTask() {
+    const chosen = this.taskFor(this.chosenTask)
+    if (!chosen?.machine) return this.showNotice('Tap a task first, then use the menu.', 3000)
     if (!chosen.machine.canOperateTasks) return this.showNotice('Pausing tasks needs operate access. Pair again with it.', 6000)
     this.armed = null
     try {
       await chosen.machine.setTaskPaused(chosen.task.id, chosen.task.enabled)
-      await this.showNotice(`${chosen.task.enabled ? '□ paused' : '● resumed'}: ${chosen.task.title}`, 3000)
+      this.shownList = null
+      await this.showNotice(`${chosen.task.enabled ? 'Paused' : 'Resumed'}: ${chosen.task.title}`, 3000)
     } catch (error) {
       await this.showNotice(error, 6000)
     }
   }
 
-  // --- thread pages ----------------------------------------------------------------------------
+  // --- thread pages (News-style rounded card + crisp optical SVG chart) ------------------------
 
   private closePageStream() {
     this.pageStream?.handle.close()
@@ -780,7 +931,8 @@ export class GlassesController {
   private renderThreadPage(page: ThreadPage['id']) {
     const meta = this.threadPage(page)
     const machine = meta && this.fleet.machine(meta.machineId)
-    if (!meta || !machine) return this.drawPage('tpage', this.pageLabel(page), [{ text: 'This page\'s machine is not paired.', dim: true }], null, this.pageNotice(''), this.pageMenu())
+    const name = this.pageLabel(page)
+    if (!meta || !machine) return this.drawPage('tpage', name, [{ text: "This page's machine is not paired.", dim: true }], this.pageNotice(''), this.pageMenu())
     if (this.pageStream?.id !== page) {
       this.closePageStream()
       this.pageLive = emptyLive()
@@ -788,31 +940,41 @@ export class GlassesController {
       this.pageStream = { id: page, handle: machine.openThread(meta.threadId, live => { this.pageLive = live; this.scheduleRender() }) }
     }
     const thread = machine.thread(meta.threadId)
-    const reply = this.pageLive.messages.findLast(m => m.role === 'assistant' && m.text.trim())
-    // A chart in the reply is drawn as a picture beside the text.
+    const replies = this.pageLive.messages.filter(m => m.role === 'assistant' && m.text.trim())
+    const reply = replies.findLast(m => !m.streaming) ?? replies.at(-1)
     const { text, svg } = reply ? extractSvg(reply.text) : { text: '', svg: null }
     const image = svg ? this.imageFor(svg) : null
-    const textWidthPx = image ? FULL_W - BAR_W - 4 - image.w - 8 : TEXT_W
-    const body = reply ? plainText(text).split('\n').flatMap(line => (line.trim() ? wrapWidth(line, textWidthPx - 8) : [''])) : []
-    const lines: PageLine[] = !this.pageLive.sequence && !reply ? [{ text: 'Loading…', dim: true }]
-      : body.length ? body.map(text => ({ text })) : [{ text: 'Nothing here yet. Hold to say what this page should show.', dim: true }]
+    const tile: OpticalTile[] | undefined = image
+      ? [{ id: IMAGE_ID, name: IMAGE_NAME, key: image.key, x: FULL_W - MARGIN_X - image.w, y: 36, w: image.w, h: image.h, png: image.png }]
+      : undefined
+    const cardW = tile ? tile[0].x - MARGIN_X - 10 : CONTENT_W
+    const body = reply ? formatG2Markdown(text, cardW - 44) : []
     const busy = thread ? isBusy(thread.status) : false
     const step = currentStep(this.pageLive)
-    const updated = reply ? `updated ${age(reply.createdAt, Date.now())} ago` : ''
-    const status = this.recorder.busy || this.sending || this.hold ? this.statusRow(busy)
+    const updated = reply ? `updated ${ago(reply.createdAt, Date.now())}` : ''
+    const menu: Array<[number, string]> = [...this.voiceMenu(), [MENU_PAGE_REFRESH, 'Update this page'], [MENU_NEW_PAGE, 'New page by voice'], ...this.pageMenu()]
+    const status = (part: string) => this.recorder.busy || this.sending ? this.statusRow(busy)
       : busy ? { text: `${spinner(this.tick)} updating${step ? ` · ${step.label}` : '…'}`, brightness: MID }
-      : this.pageNotice([updated, 'hold: change this page'].filter(Boolean).join('   ·   '))
-    const title = meta.title || thread?.title || 'Page'
-    const slot: ImageSlot | undefined = image ? { key: image.key, x: FULL_W - BAR_W - 4 - image.w, y: rowY(1), w: image.w, h: image.h, png: image.png } : undefined
-    return this.drawPage(`tpage:${page}`, title, lines, null, status, [...this.voiceMenu(), ...this.alertMenu(), [MENU_PAGE_REFRESH, 'Update this page'], ...this.pageMenu(), [MENU_NEW_PAGE, 'New page by voice']], slot)
+      : this.pageNotice([part, updated, 'hold: change this page'].filter(Boolean).join(' · '))
+    const chunks = body.length ? chunkG2Lines(body, MAX_TEXT_BYTES) : [!this.pageLive.sequence && !reply ? 'Loading…' : 'Nothing here yet. Hold to say what this page should show.']
+    const key = hashText(chunks.join('\n'))
+    if (this.pageChunks.key !== key) this.pageChunks = { key, chunks, at: 0 }
+    const { at } = this.pageChunks
+    const row = status(chunks.length > 1 ? `part ${at + 1} of ${chunks.length}` : '')
+    return this.draw(`tpage:${page}`, [
+      ...this.headerBoxes(name),
+      {
+        slot: 'body', x: MARGIN_X, y: 36, w: cardW, h: 218, text: chunks[at], brightness: MID,
+        borderWidth: 1, borderColor: 5, borderRadius: 8, paddingLength: 10,
+      },
+      { slot: 'status', x: MARGIN_X, y: 258, w: CONTENT_W, h: 26, text: clipWidth(row.text, CONTENT_W - 4), brightness: row.brightness },
+    ], { menu, images: tile, capture: 'body' })
   }
 
-  /** The picture for a page's SVG: drawn once per distinct SVG, shown when ready. */
   private imageFor(svg: string): { key: string; png: Uint8Array; w: number; h: number } | null {
     const key = hashText(svg)
     if (this.pageImage?.key === key) return this.pageImage.png ? { key, ...this.pageImage.png } : null
     this.pageImage = { key, png: null }
-    // A WebView that will not draw the SVG (or read the canvas back) just shows no picture.
     void renderSvgPng(svg).catch(() => null).then(rendered => {
       if (this.pageImage?.key !== key) return
       this.pageImage = { key, png: rendered }
@@ -821,7 +983,6 @@ export class GlassesController {
     return null
   }
 
-  /** Asks the thread behind the page to rewrite it now. */
   private async refreshThreadPage() {
     const meta = this.page && isThreadPage(this.page) ? this.threadPage(this.page) : undefined
     const machine = meta && this.fleet.machine(meta.machineId)
@@ -829,47 +990,23 @@ export class GlassesController {
     if (!machine || !thread) return
     try {
       await machine.sendText(thread, 'Update this page now with fresh data. Reply with the whole page.')
-      await this.showNotice('● asked for an update', 3000)
+      await this.showNotice('Asked for an update', 3000)
     } catch (error) {
       await this.showNotice(error, 6000)
     }
   }
 
-  /** Back to `+ New thread` at the top of the list. */
-  private jumpToTop() {
-    this.cursorKey = 'new'
-    this.listTop = 0
+  private turnChunk(older: boolean) {
+    const next = nextChunk(this.pageChunks.at, this.pageChunks.chunks.length, older)
+    if (next === null) return
+    this.pageChunks.at = next
     void this.renderList()
-  }
-
-  private moveCursor(delta: number) {
-    const rows = this.rows()
-    let next = Math.max(0, Math.min(rows.length - 1, this.cursor(rows) + delta))
-    if (rows[next].key === SEP_KEY) next += delta // the divider is a label, not a choice
-    next = Math.max(0, Math.min(rows.length - 1, next))
-    this.cursorKey = rows[next].key
-    // Reached the last loaded thread: load the next page, so there is always more below.
-    const sepAbove = rows.some((r, i) => r.key === SEP_KEY && i < next)
-    this.loaded = loadedFor(this.loaded, next - (sepAbove ? 1 : 0), this.threads.length)
-    void this.renderList()
-  }
-
-  private openCursor() {
-    const rows = this.rows()
-    const row = rows[this.cursor(rows)]
-    if (row.key === 'new') return void this.openCompose()
-    const thread = this.threads.find(t => keyOf(t) === row.key)
-    if (thread) void this.open(thread)
   }
 
   // --- opened from the phone ---------------------------------------------------------------
 
-  /**
-   * The user tapped a thread on the phone page. Show it on the glasses from wherever they are, unless
-   * they are mid-recording or sending, which a tap on the phone must not throw away.
-   */
   private async openFromPhone(machineId: string, threadId: string): Promise<boolean> {
-    if (this.recorder.busy || this.sending) return false
+    if (this.recorder.busy || this.sending || this.hold) return false
     const thread = this.fleet.machine(machineId)?.thread(threadId)
     if (!thread) return false
     this.answer = null
@@ -877,16 +1014,24 @@ export class GlassesController {
     return true
   }
 
-  // --- thread ------------------------------------------------------------------------------
+  // --- thread (News-style smooth-scrolling card + inline photos + live streaming tail-follow!) -
+
+  private stopTypewriter() {
+    clearInterval(this.typeTimer)
+    this.typeTimer = undefined
+    clearTimeout(this.finishFollowTimer)
+    this.finishFollowTimer = undefined
+  }
 
   private closeThreadStream() {
     this.openThread?.close()
     this.openThread = null
     clearTimeout(this.renderTimer)
     this.renderTimer = undefined
+    this.stopTypewriter()
   }
 
-  private async open(thread: PinnedThread) {
+  private async open(thread: PinnedThread, opts: { follow?: boolean } = {}) {
     this.closeThreadStream()
     this.closePageStream()
     this.unwatchAll()
@@ -895,18 +1040,32 @@ export class GlassesController {
     this.current = thread
     this.screen = 'thread'
     this.live = emptyLive()
-    this.scroll = initialScroll()
+    this.article = null
+    this.richCards = []
+    this.richIndex = 0
+    this.followTail = Boolean(opts.follow)
+    this.revealChars = 0
+    this.stopRequested = false
     this.notice = ''
     this.markSeen(thread)
+    machine.markVisited(thread.id)
     this.openThread = machine.openThread(thread.id, live => {
       this.live = live
       if (this.screen === 'answer' && this.answer && !this.sending && !live.requests.some(r => r.requestId === this.answer!.request.requestId)) {
         void this.closeAnswer('Answered somewhere else.')
         return
       }
+      // Auto-enter live tail-follow when opening a thread whose latest reply is actively streaming.
+      const last = live.messages.at(-1)
+      if (this.screen === 'thread' && !this.article && !this.followTail && last?.role === 'assistant' && last.streaming) {
+        this.followTail = true
+        this.revealChars = Math.max(0, last.text.length - 48)
+      }
       if (this.current) this.markSeen(this.machineOf(this.current)?.thread(this.current.id) ?? this.current)
+      if (this.followTail && this.screen === 'thread') this.ensureTypewriter()
       this.scheduleRender()
     })
+    if (this.followTail) this.ensureTypewriter()
     await this.renderThread()
   }
 
@@ -914,85 +1073,447 @@ export class GlassesController {
     this.closeThreadStream()
     this.clearNotice()
     this.current = null
+    this.article = null
+    this.richCards = []
+    this.richIndex = 0
+    this.followTail = false
+    this.revealChars = 0
     this.screen = 'list'
+    this.shownList = null
     await this.renderList()
   }
 
-  /** The status row: recording beats notices beats live activity beats the scroll hint. */
+  private latestReplyText(): string {
+    const visible = this.live.messages.filter(m => (m.role === 'user' || m.role === 'assistant') && m.text.trim())
+    if (!visible.length) return ''
+    let start = visible.length - 1
+    while (start > 0 && visible[start].role !== 'user') start--
+    const slice = visible.slice(start)
+    const replies = slice[0]?.role === 'user' ? slice.slice(1) : slice
+    return replies.map(r => r.text.trim()).filter(Boolean).join('\n\n')
+  }
+
+  private ensureTypewriter() {
+    if (this.typeTimer) return
+    this.typeTimer = setInterval(() => {
+      if (!this.followTail || this.screen !== 'thread' || !this.current) {
+        this.stopTypewriter()
+        return
+      }
+      const reply = this.latestReplyText()
+      const total = reply.length
+      if (this.revealChars < total) {
+        // BLE-friendly smooth word-by-word reveal (~6 ticks/sec): speeds up gracefully if generation surges.
+        const remaining = total - this.revealChars
+        let next = Math.min(total, this.revealChars + Math.max(16, Math.ceil(remaining / 4)))
+        if (next < total) {
+          const space = reply.indexOf(' ', next)
+          if (space > 0 && space - next <= 10) next = space + 1
+        }
+        this.revealChars = next
+        void this.renderThread()
+        return
+      }
+      const busy = isBusy(this.current.status)
+      const streaming = Boolean(this.live.messages.at(-1)?.streaming)
+      if (!busy && !streaming && total > 0 && !this.finishFollowTimer) {
+        // Generation finished & all characters revealed: settle smoothly into full 60Hz News reader.
+        this.finishFollowTimer = setTimeout(() => {
+          this.finishFollowTimer = undefined
+          if (!this.followTail || this.screen !== 'thread') return
+          this.followTail = false
+          this.stopTypewriter()
+          this.article = null
+          void this.renderThread()
+        }, 550)
+      }
+    }, TYPE_TICK_MS)
+  }
+
+  private requestText(): string | null {
+    const request = this.live.requests[0]
+    if (!request) return null
+    return request.kind === 'question'
+      ? `${request.questions.length > 1 ? `${request.questions.length} questions` : 'a question'} for you`
+      : request.what.replace(/\?$/, '')
+  }
+
+  private richDeckSummary(cards: readonly RichCard[]): string {
+    const photos = cards.filter(c => c.kind === 'photo' || c.kind === 'svg').length
+    const codes = cards.filter(c => c.kind === 'code').length
+    const tables = cards.filter(c => c.kind === 'table').length
+    const parts: string[] = []
+    if (photos) parts.push(`${photos} pic`)
+    if (codes) parts.push(`${codes} code`)
+    if (tables) parts.push(`${tables} tbl`)
+    return parts.join(' · ')
+  }
+
   private statusRow(busy: boolean): { text: string; brightness: number } {
     if (this.recorder.paused) {
-      return { text: `□ paused ${clock(this.recorder.elapsedMs)}   hold: continue · tap: send · swipe: discard`, brightness: BRIGHT }
+      return { text: `Paused ${clock(this.recorder.elapsedMs)}  hold: continue · tap: send · menu: discard`, brightness: BRIGHT }
     }
     if (this.recorder.recording) {
-      return { text: `● REC ${clock(this.recorder.elapsedMs)}   ${this.levels.join('')}   ${this.latched ? 'tap: send · double tap: pause' : 'release to send'}`, brightness: BRIGHT }
+      return { text: `REC ${clock(this.recorder.elapsedMs)}  ${this.levels.join('')}  ${this.latched ? 'tap: send · 2×tap: pause' : 'release to send'}`, brightness: BRIGHT }
     }
-    if (this.recorder.busy) return { text: '● opening mic…', brightness: BRIGHT }
-    if (this.hold) return { text: `● sending in ${this.hold.left} · swipe: send now · tap+hold: cancel`, brightness: BRIGHT }
-    if (this.sending) return { text: `${spinner(this.tick)} sending voice message…`, brightness: BRIGHT }
+    if (this.recorder.busy) return { text: 'Opening mic…', brightness: BRIGHT }
+    if (this.sending) return { text: `${spinner(this.tick)} ${this.sending === 'transcribing' ? 'transcribing…' : 'sending…'}`, brightness: BRIGHT }
     if (this.notice) return { text: this.notice, brightness: BRIGHT }
-    const unseen = !this.scroll.following ? `▼ ${this.scroll.unseen ? `${this.scroll.unseen} new · ` : ''}tap for latest   ` : ''
-    const request = this.live.requests[0]
-    if (request && this.scroll.following) {
-      const what = request.kind === 'question'
-        ? `${request.questions.length > 1 ? `${request.questions.length} questions` : 'a question'} for you`
-        : request.what.replace(/\?$/, '')
-      return { text: `★ ${what} · tap to answer`, brightness: BRIGHT }
+    const asked = this.requestText()
+    if (asked) return { text: `★ ${asked} · tap to answer`, brightness: BRIGHT }
+    const model = this.current?.modelLabel ? `${this.current.modelLabel} · ` : ''
+    if (this.followTail) {
+      const step = currentStep(this.live)
+      const active = step ? step.label : 'streaming…'
+      return { text: `${spinner(this.tick)} ${active} · swipe up: read`, brightness: BRIGHT }
+    }
+    if (this.article && this.liveSignature() !== this.article.seen) {
+      return { text: busy ? '● Live · tap: follow bottom' : '● New reply · tap to view', brightness: BRIGHT }
     }
     if (busy && this.current) {
       const step = currentStep(this.live)
-      const what = this.current.needsInput ? '★ waiting for you in T3' : `${spinner(this.tick)} ${step ? step.label : 'working…'}`
-      return { text: fitWidth(unseen + what, FULL_W), brightness: BRIGHT }
+      if (this.current.needsInput) return { text: '★ waiting for you in T3', brightness: BRIGHT }
+      const suffix = this.richCards.length ? ' · tap: HD view' : ''
+      return { text: `${spinner(this.tick)} ${step ? step.label : 'working…'}${suffix}`, brightness: BRIGHT }
     }
-    if (unseen) return { text: unseen.trim(), brightness: MID }
-    return { text: 'hold to talk   ·   tap+hold: hands-free', brightness: DIM }
+    const part = this.article && this.article.chunks.length > 1 ? `p${this.article.at + 1}/${this.article.chunks.length} · ` : ''
+    if (this.richCards.length) {
+      const hasPhoto = this.richCards.some(c => c.kind === 'photo' || c.kind === 'svg')
+      const hasCode = this.richCards.some(c => c.kind === 'code')
+      const label = hasPhoto && hasCode ? 'HD media' : hasPhoto ? 'HD photo' : hasCode ? 'HD code' : 'HD table'
+      return { text: `${model}${part}tap: ${label} · hold: reply`, brightness: DIM }
+    }
+    return { text: `${model}${part}hold: reply · 2×tap: back`, brightness: DIM }
   }
 
-  /** Chat lines, naming the sending thread for agent-to-agent messages. */
-  private chat() {
-    const machine = this.current && this.machineOf(this.current)
-    return chatLines(this.live.messages, undefined, undefined, id => machine?.shell.threads.get(id)?.title, this.fleet.state.settings.density !== 'compact')
+  private liveSignature(): string {
+    const last = this.live.messages.at(-1)
+    const attCount = last?.attachments?.length ?? 0
+    return `${this.live.messages.length}:${last?.id ?? ''}:${last?.text.length ?? 0}:${last?.streaming ? 1 : 0}:${attCount}`
   }
 
-  /** The time of day at the right end of the header row, or nothing (and no reserved width) when hidden. */
-  private clockBox(): { w: number; boxes: Box[] } {
-    const text = formatClock(new Date(), this.fleet.state.settings.clock)
-    if (!text) return { w: 0, boxes: [] }
-    return { w: CLOCK_W, boxes: [{ slot: 'clock', x: FULL_W - CLOCK_W, y: rowY(0), w: CLOCK_W, h: rowsH(1), text: alignRight(text, CLOCK_W), brightness: DIM }] }
+  private senderName = (id: string) => (this.current && this.machineOf(this.current)?.shell.threads.get(id)?.title) || undefined
+
+  private async resolveVisualSrc(card: Extract<RichCard, { kind: 'photo' | 'svg' }>): Promise<string | null> {
+    if (card.kind === 'svg') {
+      const withNs = /xmlns\s*=/.test(card.svg) ? card.svg : card.svg.replace(/<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"')
+      return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(withNs)}`
+    }
+    const src = card.source
+    if (src.kind === 'url') return src.url
+    if (src.kind === 'attachment' && src.dataUrl) return src.dataUrl
+    const machine = this.current ? this.machineOf(this.current) : undefined
+    if (!machine) return null
+    if (src.kind === 'attachment') return machine.resolveAssetUrl({ _tag: 'attachment', attachmentId: src.attachmentId })
+    return machine.resolveAssetUrl({ _tag: 'media-file', path: src.path })
   }
 
+  private threadHead(thread: PinnedThread): Box[] {
+    const mark = markFor(thread.status, thread.needsInput, false)
+    const runMs = thread.runStartedAt ? Date.now() - Date.parse(thread.runStartedAt) : null
+    const time = formatClock(new Date(), this.fleet.state.settings.clock)
+    const timeW = time ? CLOCK_W : 0
+    const edge = MARGIN_X + CONTENT_W - timeW
+    const multi = this.fleet.state.machines.length > 1
+    const title = [thread.title, multi ? thread.machineLabel : ''].filter(Boolean).join(' · ')
+    const headW = edge - MARGIN_X - TITLE_SIDE_W
+    return [
+      { slot: 'head', x: MARGIN_X, y: rowY(0), w: headW, h: rowsH(1), text: fitWidth(this.activeAlert()?.text ?? title, headW), brightness: BRIGHT },
+      { slot: 'side', x: edge - TITLE_SIDE_W, y: rowY(0), w: TITLE_SIDE_W, h: rowsH(1), text: alignRight(titleBadge(mark, runMs), TITLE_SIDE_W - 4), brightness: mark === 'run' || mark === 'ask' ? BRIGHT : DIM },
+      ...(time ? [{ slot: 'clock' as const, x: edge, y: rowY(0), w: CLOCK_W, h: rowsH(1), text: alignRight(time, CLOCK_W), brightness: DIM }] : []),
+    ]
+  }
+
+  /**
+   * Flagship Thread Reader:
+   * - Actively streaming / newly launched threads -> Live Tail-Follow + Smooth Typewriter Mode pinned
+   *   to the bottom of the rounded card so new lines roll up cleanly in real time.
+   * - Finished / paused threads -> Even News 60Hz smooth-scrolling rounded card with model badge,
+   *   framed rounded code boxes, callouts, tables, AND automatic inline Atkinson-dithered photo/chart
+   *   docking whenever the reply carries visual media.
+   */
   private renderThread() {
     if (!this.current) return
     const thread = this.current
     const busy = isBusy(thread.status)
-    const rows = THREAD_BODY_ROWS
-    const lines = this.chat()
-    this.scroll = contentChanged(this.scroll, lines.length, rows)
-    const view = visible(lines, this.scroll, rows)
+    const sig = this.liveSignature()
     const loading = !this.live.sequence && !this.live.messages.length
-    const mark = markFor(thread.status, thread.needsInput, false)
-    const runMs = thread.runStartedAt ? Date.now() - Date.parse(thread.runStartedAt) : null
-    const badge = alignRight(titleBadge(mark, runMs), TITLE_SIDE_W - 6)
-    const time = this.clockBox()
-    const edge = FULL_W - time.w
-    const multi = this.fleet.state.machines.length > 1
-    const title = [thread.title, multi ? thread.machineLabel : ''].filter(Boolean).join(' · ')
+    const metaLine = threadMetaLine(thread)
+
+    this.richCards = loading ? [] : extractRichCards(this.live.messages, this.live.diffs ?? [])
+    const inlineVis = !this.followTail && !loading ? inlineVisualOf(this.richCards) : null
+    const inlineTiles = inlineVis
+      ? this.heroTiles(`inline:${keyOf(thread)}`, `inline:${inlineVis.id}:${this.richCards.length}`, async () => {
+        const src = await this.resolveVisualSrc(inlineVis)
+        if (!src) return []
+        return renderOpticalVisualCard({
+          mode: 'inline',
+          kind: inlineVis.kind,
+          src,
+          title: inlineVis.title,
+          badge: this.richCards.length > 1 ? `1/${this.richCards.length}` : 'HD',
+        })
+      })
+      : []
+
+    const hasInline = inlineTiles.length > 0 && !this.followTail
+    const bodyW = hasInline ? SPLIT_BODY_W : CONTENT_W
+    const textW = hasInline ? SPLIT_TEXT_W : SCROLL_TEXT_W
+    // Avoid duplicating the model name inside the scrolling body when the split Model Card already displays it.
+    const bodyMeta = hasInline ? '' : metaLine
+    const extras = {
+      plan: this.live.plan,
+      diffs: this.live.diffs,
+      todos: this.live.todos,
+      errorNotice: this.live.errorNotice,
+    }
+
+    let bodyText: string
+    if (loading) {
+      bodyText = bodyMeta ? `${bodyMeta.toUpperCase()}\n\nLoading thread…` : 'Loading thread…'
+    } else if (this.followTail) {
+      const tail = tailFollowText(
+        this.live.messages, SCROLL_TEXT_W, this.revealChars, metaLine, this.senderName, 7,
+        this.tick % 2 === 0 || this.revealChars < this.latestReplyText().length,
+        this.live.reasoning,
+      )
+      bodyText = tail.text
+      this.ensureTypewriter()
+    } else {
+      if (!this.article || this.article.widthPx !== textW) {
+        const chunks = articleChunks(this.live.messages, textW, this.senderName, !busy, bodyMeta, extras)
+        this.article = { chunks: chunks.length ? chunks : ['No messages yet. Hold the touchpad to speak.'], at: 0, seen: sig, finished: !busy, widthPx: textW }
+      } else if (this.article.at === 0 && !busy && !this.article.finished && sig !== this.article.seen) {
+        const chunks = articleChunks(this.live.messages, textW, this.senderName, true, bodyMeta, extras)
+        if (chunks.length) this.article = { chunks, at: 0, seen: sig, finished: true, widthPx: textW }
+      }
+      bodyText = this.article.chunks[this.article.at] ?? 'No messages yet.'
+    }
+
     const status = this.statusRow(busy)
-    const bar = chatBar(lines.length, rows, this.scroll.fromBottom)
-    return this.draw(`thread:${keyOf(thread)}:${time.w}`, [
-      { slot: 'head', x: 0, y: rowY(0), w: edge - TITLE_SIDE_W, h: rowsH(1), text: fitWidth(this.activeAlert()?.text ?? title, edge - TITLE_SIDE_W - 8), brightness: BRIGHT },
-      { slot: 'side', x: edge - TITLE_SIDE_W, y: rowY(0), w: TITLE_SIDE_W, h: rowsH(1), text: badge, brightness: mark === 'run' || mark === 'ask' ? BRIGHT : DIM },
-      ...time.boxes,
-      // Chat sits between the title and the live line, so the newest activity is at the bottom, under the newest message.
-      { slot: 'body', x: 0, y: rowY(1), w: TEXT_W, h: rowsH(rows), text: loading ? 'Loading…' : bottomAnchor(view.lines, rows) || 'No messages yet.', brightness: MID },
-      ...this.barBoxes(bar, rowY(1), rowsH(rows)),
-      { slot: 'status', x: 0, y: rowY(1 + rows), w: FULL_W, h: rowsH(1), text: fitWidth(status.text, FULL_W - 4), brightness: status.brightness },
-    ], [...this.voiceMenu(), ...this.alertMenu(), ...this.quickMenu()])
+    if (!busy) this.stopRequested = false
+    const inPlan = thread.interactionMode === 'plan'
+    const extraMenu: Array<[number, string]> = [
+      ...(busy ? [[MENU_STOP_TURN, this.stopRequested ? 'Force stop' : 'Stop agent'] as [number, string]] : []),
+      ...(!busy && this.live.plan?.planId ? [[MENU_IMPLEMENT_PLAN, 'Implement plan'] as [number, string]] : []),
+      ...(this.richCards.length ? [[MENU_RICH_VIEW, 'HD code & media'] as [number, string]] : []),
+      ...(busy && !this.followTail ? [[MENU_FOLLOW_TAIL, 'Follow live bottom'] as [number, string]] : []),
+      [MENU_TOGGLE_PLAN, inPlan ? 'Exit Plan mode' : 'Switch to Plan'],
+      ...(!busy ? [[MENU_SETTLE, 'Mark done'] as [number, string]] : []),
+    ]
+
+    // When an inline photo/chart is docked top-right (208x144), place a sleek Model & Media pill card right underneath it.
+    const infoLine1 = [thread.modelLabel || thread.project || 'T3 Code', thread.prBadge ?? ''].filter(Boolean).join(' · ')
+    const infoCard: Box[] = hasInline ? [{
+      slot: 'prompt',
+      x: 352,
+      y: 186,
+      w: 208,
+      h: 68,
+      text: [
+        fitWidth(infoLine1.toUpperCase(), 192),
+        fitWidth(this.richDeckSummary(this.richCards) || 'tap: HD zoom', 192),
+      ].join('\n'),
+      brightness: MID,
+      borderWidth: 1,
+      borderColor: 4,
+      borderRadius: 8,
+      paddingLength: 6,
+    }] : []
+
+    return this.draw(`thread:${keyOf(thread)}:${hasInline ? 'split' : 'full'}:${this.followTail ? 'live' : 'read'}`, [
+      ...this.threadHead(thread),
+      {
+        slot: 'body', x: MARGIN_X, y: 36, w: bodyW, h: 218, text: bodyText, brightness: MID,
+        borderWidth: 1, borderColor: 5, borderRadius: 8, paddingLength: 10,
+      },
+      ...infoCard,
+      { slot: 'status', x: MARGIN_X, y: 257, w: CONTENT_W, h: 28, text: clipWidth(status.text, CONTENT_W - 4), brightness: status.brightness },
+    ], {
+      menu: [...extraMenu, ...this.voiceMenu(), ...this.alertMenu(), ...this.quickMenu()],
+      images: hasInline ? inlineTiles : undefined,
+      capture: 'body',
+    })
   }
 
-  // --- answering ---------------------------------------------------------------------------
+  private turnArticle(older: boolean) {
+    if (this.followTail) {
+      if (!older) {
+        // Swiping up while tail-following cleanly detaches into full 60Hz News-style scrollback!
+        this.followTail = false
+        this.stopTypewriter()
+        this.article = null
+        void this.renderThread()
+      }
+      return
+    }
+    if (!this.article) return
+    const next = nextChunk(this.article.at, this.article.chunks.length, older)
+    if (next === null) {
+      if (older && this.article.chunks.length > 1) void this.showNotice('End of thread.', 2000)
+      return
+    }
+    this.article.at = next
+    this.rewrite('body')
+    void this.renderThread()
+  }
+
+  private refreshArticleToLatest() {
+    if (!this.current) return
+    const busy = isBusy(this.current.status)
+    if (busy) {
+      this.followTail = true
+      this.revealChars = Math.max(0, this.latestReplyText().length - 64)
+      this.ensureTypewriter()
+      void this.renderThread()
+      return
+    }
+    const metaLine = threadMetaLine(this.current)
+    const widthPx = this.article?.widthPx ?? SCROLL_TEXT_W
+    const extras = { plan: this.live.plan, diffs: this.live.diffs, todos: this.live.todos, errorNotice: this.live.errorNotice }
+    const chunks = articleChunks(this.live.messages, widthPx, this.senderName, !busy, metaLine, extras)
+    this.article = { chunks: chunks.length ? chunks : ['No messages yet.'], at: 0, seen: this.liveSignature(), finished: !busy, widthPx }
+    this.rewrite('body')
+    void this.renderThread()
+  }
+
+  private async stopCurrentTurn() {
+    const thread = this.current
+    const machine = thread && this.machineOf(thread)
+    if (!thread || !machine) return
+    const force = this.stopRequested
+    this.stopRequested = true
+    try {
+      await machine.stopTurn(thread.id, force)
+      await this.showNotice(force ? 'Force-stopped agent' : 'Stopping agent…', 3000)
+    } catch (error) {
+      await this.showNotice(error, 6000)
+    }
+  }
+
+  private async implementCurrentPlan() {
+    const thread = this.current
+    const machine = thread && this.machineOf(thread)
+    const plan = this.live.plan
+    if (!thread || !machine || !plan) return
+    try {
+      await machine.implementPlan(thread.id, plan.planId)
+      this.article = null
+      this.followTail = true
+      this.revealChars = 0
+      this.ensureTypewriter()
+      await this.showNotice('Implementing plan…', 3000)
+    } catch (error) {
+      await this.showNotice(error, 6000)
+    }
+  }
+
+  private async toggleCurrentPlanMode() {
+    const thread = this.current
+    const machine = thread && this.machineOf(thread)
+    if (!thread || !machine) return
+    const next = thread.interactionMode === 'plan' ? 'default' : 'plan'
+    try {
+      await machine.setInteractionMode(thread.id, next)
+      this.current = { ...thread, interactionMode: next === 'plan' ? 'plan' : undefined }
+      this.article = null
+      await this.showNotice(next === 'plan' ? 'Plan mode on' : 'Plan mode off', 2500)
+    } catch (error) {
+      await this.showNotice(error, 6000)
+    }
+  }
+
+  private async settleCurrentThread() {
+    const thread = this.current
+    const machine = thread && this.machineOf(thread)
+    if (!thread || !machine) return
+    try {
+      await machine.settle(thread.id)
+      await this.closeThread()
+      await this.showNotice(`Marked done: ${thread.title}`, 3000)
+    } catch (error) {
+      await this.showNotice(error, 6000)
+    }
+  }
+
+  // --- Full-Screen HD Optical Code Box, Photo Lightbox & Table Viewer --------------------------
+
+  private openRich(index = 0) {
+    if (!this.current) return
+    if (!this.richCards.length) this.richCards = extractRichCards(this.live.messages, this.live.diffs ?? [])
+    if (!this.richCards.length) return void this.showNotice('No code boxes or photos in this thread.', 2500)
+    this.stopTypewriter()
+    this.richIndex = Math.max(0, Math.min(index, this.richCards.length - 1))
+    this.screen = 'rich'
+    this.clearNotice()
+    void this.renderRich()
+  }
+
+  private closeRich() {
+    this.screen = 'thread'
+    this.clearNotice()
+    void this.renderThread()
+  }
+
+  private stepRich(delta: number) {
+    if (!this.richCards.length) return
+    const len = this.richCards.length
+    this.richIndex = (this.richIndex + delta + len) % len
+    void this.renderRich()
+  }
+
+  private renderRich() {
+    if (!this.current || !this.richCards.length) return this.closeRich()
+    const thread = this.current
+    const total = this.richCards.length
+    const idx = Math.max(0, Math.min(this.richIndex, total - 1))
+    const card = this.richCards[idx]
+    const deckLabel = `${idx + 1}/${total}`
+
+    const tiles = this.heroTiles(`rich:${keyOf(thread)}`, `rich:${card.id}:${deckLabel}`, async () => {
+      if (card.kind === 'code') return renderCodeBoxCard(card, deckLabel)
+      if (card.kind === 'table') return renderTableCard(card, deckLabel)
+      const src = await this.resolveVisualSrc(card)
+      if (!src) return []
+      return renderOpticalVisualCard({ mode: 'full', kind: card.kind, src, title: card.title, badge: deckLabel })
+    })
+
+    const kindLabel = card.kind === 'code'
+      ? `Code · ${card.lang.toUpperCase()}`
+      : card.kind === 'photo'
+        ? 'Photo'
+        : card.kind === 'svg'
+          ? 'Chart'
+          : 'Table'
+    const sideText = [thread.modelLabel, deckLabel].filter(Boolean).join(' · ')
+    const sideW = Math.max(150, textWidth(sideText) + 24)
+    const headText = card.title.toLowerCase() === kindLabel.toLowerCase()
+      ? kindLabel
+      : `${kindLabel}  ·  ${card.title}`
+    const footer = this.notice
+      ? { text: this.notice, brightness: BRIGHT }
+      : { text: total > 1 ? `swipe/tap: next (${deckLabel}) · 2×tap: back to thread` : '2×tap: back to thread · hold: reply', brightness: DIM }
+
+    // Status bar acts as the single event-capture container -> 3 text + 4 image tiles = 7 containers (<= 8)!
+    return this.draw(`rich:${keyOf(thread)}:${card.id}`, [
+      { slot: 'head', x: MARGIN_X, y: rowY(0), w: CONTENT_W - sideW, h: rowsH(1), text: fitWidth(headText, CONTENT_W - sideW - 8), brightness: BRIGHT },
+      { slot: 'side', x: MARGIN_X + CONTENT_W - sideW, y: rowY(0), w: sideW, h: rowsH(1), text: alignRight(fitWidth(sideText, sideW - 4), sideW - 4), brightness: DIM },
+      ...(tiles.length ? [] : [{
+        slot: 'body' as const, x: MARGIN_X, y: 38, w: CONTENT_W, h: 208, text: 'Rendering optical view…', brightness: MID,
+        borderWidth: 1, borderColor: 5, borderRadius: 8, paddingLength: 14,
+      }]),
+      { slot: 'status', x: MARGIN_X, y: 254, w: CONTENT_W, h: 28, text: clipWidth(footer.text, CONTENT_W - 4), brightness: footer.brightness },
+    ], {
+      menu: [[MENU_REFRESH, 'Back to thread'], ...this.voiceMenu()],
+      images: tiles.length ? tiles : undefined,
+      capture: 'status',
+    })
+  }
+
+  // --- answering (sleek rounded prompt card + full-width native smooth choice list!) -----------
 
   private openAnswer(request: PendingRequest) {
-    this.answer = { request, q: 0, cursor: 0, top: 0, chosen: {}, voiced: {} }
+    this.answer = { request, q: 0, chosen: {}, spoken: {} }
     this.screen = 'answer'
     this.clearNotice()
     return this.renderAnswer()
@@ -1010,64 +1531,67 @@ export class GlassesController {
     if (!a) return null
     if (a.request.kind === 'approval') return approvalView(a.request.what, a.request.detail, a.request.options)
     const q = a.request.questions[a.q]
-    return questionView(q, a.q, a.request.questions.length, a.chosen[q.id] ?? [], Boolean(a.voiced[q.id]))
+    return questionView(q, a.q, a.request.questions.length, a.chosen[q.id] ?? [], q.id in a.spoken)
   }
 
   private answerHint(): { text: string; brightness: number } {
-    if (this.recorder.busy || this.sending || this.hold || this.notice) return this.statusRow(false)
+    if (this.recorder.busy || this.sending || this.notice) return this.statusRow(false)
     const a = this.answer
-    const view = this.answerView()
-    if (!a || !view) return { text: 'swipe: next · tap: choose · 2x: back', brightness: DIM }
-    // Where you are among the options, so it is clear there are more to swipe to.
-    const where = view.rows.length > 1 ? `${Math.min(a.cursor + 1, view.rows.length)}/${view.rows.length}  ` : ''
-    if (a.request.kind === 'approval') return { text: `${where}swipe: next · tap: choose · 2x: back`, brightness: DIM }
-    const q = a.request.questions[a.q]
-    return { text: `${where}swipe: next · tap: ${q.multiSelect ? 'tick · Done to go on' : 'choose'} · hold: say it`, brightness: DIM }
+    if (!a || a.request.kind === 'approval') return { text: 'tap: choose · 2×tap: back', brightness: DIM }
+    if (a.request.questions[a.q].multiSelect) return { text: 'tap: toggle · scroll to Send · menu: send', brightness: DIM }
+    return { text: 'tap: choose · hold: say it · 2×tap: back', brightness: DIM }
   }
 
   private renderAnswer() {
     const view = this.answerView()
     if (!view || !this.answer) return
-    const promptRows = view.prompt.length
-    const first = 1 + promptRows + (promptRows ? 1 : 0)
-    const visibleRows = ROWS_TOTAL - 1 - first
     const a = this.answer
-    a.cursor = Math.max(0, Math.min(view.rows.length - 1, a.cursor))
-    a.top = choiceStart(view.rows, a.cursor, a.top, visibleRows)
-    const { dim, bright } = choiceLayers(view.rows, a.cursor, a.top, visibleRows)
-    const side = alignRight(view.side, TITLE_SIDE_W + 60 - 6)
+    const items = answerListItems(view.rows)
+    this.shownList = { key: `answer:${a.request.requestId}:${a.q}`, items, asks: new Set(), signature: items.map(i => i.label).join('|') }
+    const sideW = TITLE_SIDE_W + 40
     const hint = this.answerHint()
-    return this.draw(`answer:${a.request.requestId}:${a.q}:${promptRows}`, [
-      { slot: 'head', x: 0, y: rowY(0), w: FULL_W - TITLE_SIDE_W - 60, h: rowsH(1), text: fitWidth(view.head, FULL_W - TITLE_SIDE_W - 68), brightness: BRIGHT },
-      { slot: 'side', x: FULL_W - TITLE_SIDE_W - 60, y: rowY(0), w: TITLE_SIDE_W + 60, h: rowsH(1), text: side, brightness: DIM },
-      ...(promptRows ? [{ slot: 'prompt' as const, x: 0, y: rowY(1), w: FULL_W, h: rowsH(promptRows), text: view.prompt.join('\n'), brightness: MID }] : []),
-      { slot: 'body', x: 0, y: rowY(first), w: FULL_W, h: rowsH(visibleRows), text: dim, brightness: 1 },
-      { slot: 'selected', x: 0, y: rowY(first), w: FULL_W, h: rowsH(visibleRows), text: bright, brightness: BRIGHT },
-      { slot: 'status', x: 0, y: rowY(ROWS_TOTAL - 1), w: FULL_W, h: rowsH(1), text: fitWidth(hint.text, FULL_W - 4), brightness: hint.brightness },
-    ])
+    const isMulti = a.request.kind === 'question' && Boolean(a.request.questions[a.q].multiSelect)
+    const menu: Array<[number, string]> = a.request.kind === 'question'
+      ? [...(isMulti ? [[MENU_SEND_ANSWER, 'Send answer'] as [number, string]] : []), ...this.voiceMenu()]
+      : [[MENU_REFRESH, 'Back']]
+    const hasPrompt = view.prompt.length > 0
+    const listY = hasPrompt ? 116 : 40
+    const maxListRows = hasPrompt ? 3 : 5
+    const listBox: ListBox = {
+      x: MARGIN_X, y: listY, w: CONTENT_W, h: Math.min(maxListRows, items.length) * LIST_PITCH,
+      items: items.map(i => i.label), itemWidth: LIST_ITEM_W,
+    }
+    return this.draw(`answer:${a.request.requestId}:${a.q}:${hasPrompt ? 1 : 0}`, [
+      { slot: 'head', x: MARGIN_X, y: rowY(0), w: CONTENT_W - sideW, h: rowsH(1), text: clipWidth(view.head, CONTENT_W - sideW - 8), brightness: BRIGHT },
+      { slot: 'side', x: MARGIN_X + CONTENT_W - sideW, y: rowY(0), w: sideW, h: rowsH(1), text: alignRight(fitWidth(view.side, sideW - 4), sideW - 4), brightness: DIM },
+      ...(hasPrompt ? [{
+        slot: 'prompt' as const, x: MARGIN_X, y: 36, w: CONTENT_W, h: 74, text: view.prompt.join('\n'), brightness: MID,
+        borderWidth: 1, borderColor: 8, borderRadius: 8, paddingLength: 8,
+      }] : []),
+      { slot: 'status', x: MARGIN_X, y: 258, w: CONTENT_W, h: 26, text: clipWidth(hint.text, CONTENT_W - 4), brightness: hint.brightness },
+    ], { menu, capture: listBox })
   }
 
-  /** Records the chosen row: approvals answer immediately; questions advance, then submit. */
-  private async chooseAnswer() {
+  private async chooseAnswer(item: ListItem) {
     const a = this.answer
     const view = this.answerView()
     if (!a || !view) return
-    const row = view.rows[a.cursor]
+    const row = view.rows.find(r => r.key === item.key)
     if (!row) return
     if (a.request.kind === 'approval') return this.submitAnswer({ decision: row.key })
     const q = a.request.questions[a.q]
     if (q.multiSelect) {
       if (row.key === DONE_KEY) {
-        if (!(a.chosen[q.id]?.length) && !a.voiced[q.id]) return this.showNotice('Pick at least one, or hold to say it.', 2500)
+        if (!(a.chosen[q.id]?.length) && !(q.id in a.spoken)) return this.showNotice('Pick at least one, or hold to say it.', 2500)
         return this.nextQuestion()
       }
       const current = a.chosen[q.id] ?? []
       a.chosen[q.id] = current.includes(row.key) ? current.filter(k => k !== row.key) : [...current, row.key]
-      delete a.voiced[q.id]
+      delete a.spoken[q.id]
       return this.renderAnswer()
     }
     a.chosen[q.id] = [row.key]
-    delete a.voiced[q.id]
+    delete a.spoken[q.id]
     return this.nextQuestion()
   }
 
@@ -1076,15 +1600,13 @@ export class GlassesController {
     if (!a || a.request.kind !== 'question') return
     if (a.q < a.request.questions.length - 1) {
       a.q++
-      a.cursor = 0
-      a.top = 0
       return this.renderAnswer()
     }
     const answers: Record<string, string | string[]> = {}
     for (const q of a.request.questions) {
-      answers[q.id] = a.voiced[q.id] ? VOICE_ANSWER : q.multiSelect ? (a.chosen[q.id] ?? []) : (a.chosen[q.id]?.[0] ?? '')
+      answers[q.id] = a.spoken[q.id] ?? (q.multiSelect ? (a.chosen[q.id] ?? []) : (a.chosen[q.id]?.[0] ?? ''))
     }
-    return this.submitAnswer({ answers, voiceByQuestionId: a.voiced })
+    return this.submitAnswer({ answers })
   }
 
   private async submitAnswer(response: Parameters<Machine['respond']>[2]) {
@@ -1092,21 +1614,21 @@ export class GlassesController {
     const thread = this.current
     const machine = thread && this.machineOf(thread)
     if (!a || !thread || !machine) return
-    this.sending = true
+    this.sending = 'sending'
     await this.renderAnswer()
     try {
       await machine.respond(thread.id, a.request.requestId, response)
-      this.sending = false
+      this.sending = null
       this.live = { ...this.live, requests: this.live.requests.filter(r => r.requestId !== a.request.requestId) }
-      this.scroll = jumpToBottom(this.scroll)
-      await this.closeAnswer('● answer sent')
+      this.article = null
+      await this.closeAnswer('Answer sent')
     } catch (error) {
-      this.sending = false
+      this.sending = null
       await this.showNotice(error, 8000)
     }
   }
 
-  // --- compose -----------------------------------------------------------------------------
+  // --- compose (sleek rounded Even-OS card) ----------------------------------------------------
 
   private async openCompose(kind: 'thread' | 'page' = 'thread') {
     this.composeKind = kind
@@ -1129,23 +1651,26 @@ export class GlassesController {
     const settings = this.fleet.state.settings
     const project = settings.projectId === SCRATCH ? 'No project' : machine?.projects().find(p => p.id === settings.projectId)?.title ?? 'Project'
     const model = settings.model || this.composeModel || 'default model'
-    const status = this.statusRow(false)
+    const active = this.recorder.busy || this.sending || this.notice
+    const status = active ? this.statusRow(false) : { text: 'hold: talk · 2×tap: back', brightness: DIM }
     const body = [
-      `${machine?.record.label ?? '?'}  ·  ${project}`,
-      model,
+      [machine?.record.label ?? '?', project, model].join('  ·  '),
       '',
       ...(this.composeKind === 'page'
         ? ['Say what this page should show, and how often', 'it should update. A thread builds it and keeps it fresh.']
         : ['Hold the touchpad and say what you want.', 'Release to start the thread.']),
-    ].map(line => fitWidth(line, FULL_W - 8)).join('\n')
+    ].map(line => fitWidth(line, CONTENT_W - 28)).join('\n')
     return this.draw('compose', [
-      { slot: 'head', x: 0, y: rowY(0), w: FULL_W, h: rowsH(1), text: this.composeKind === 'page' ? '+ New page' : '+ New thread', brightness: BRIGHT },
-      { slot: 'status', x: 0, y: rowY(1), w: FULL_W, h: rowsH(1), text: this.recorder.busy || this.sending || this.hold || this.notice ? status.text : 'double tap to go back', brightness: this.recorder.busy || this.sending || this.hold || this.notice ? status.brightness : DIM },
-      { slot: 'body', x: 0, y: rowY(3), w: FULL_W, h: rowsH(7), text: body, brightness: MID },
-    ], this.voiceMenu())
+      { slot: 'head', x: MARGIN_X, y: rowY(0), w: CONTENT_W, h: rowsH(1), text: this.composeKind === 'page' ? '+ New page' : '+ New thread', brightness: BRIGHT },
+      {
+        slot: 'body', x: MARGIN_X, y: 38, w: CONTENT_W, h: 212, text: body, brightness: MID,
+        borderWidth: 1, borderColor: 6, borderRadius: 8, paddingLength: 14,
+      },
+      { slot: 'status', x: MARGIN_X, y: 258, w: CONTENT_W, h: 26, text: clipWidth(status.text, CONTENT_W - 4), brightness: status.brightness },
+    ], { menu: this.voiceMenu() })
   }
 
-  // --- notices -----------------------------------------------------------------------------
+  // --- notices & alerts ------------------------------------------------------------------------
 
   private clearNotice() {
     clearTimeout(this.noticeTimer)
@@ -1159,11 +1684,6 @@ export class GlassesController {
     await this.refresh()
   }
 
-  // --- voice -------------------------------------------------------------------------------
-
-  // --- alerts ------------------------------------------------------------------------------
-
-  /** The alert in the header, while it is fresh. */
   private activeAlert(): Alert | null {
     if (this.alert && Date.now() >= this.alert.until) this.alert = null
     return this.alert
@@ -1177,7 +1697,6 @@ export class GlassesController {
     void this.refresh()
   }
 
-  /** Is this thread the one the user is looking at? Then it needs no announcement. */
   private isWatching(a: Alert): boolean {
     const target = a.action
     if (!target || target === 'usage') return false
@@ -1186,10 +1705,8 @@ export class GlassesController {
     return Boolean(page && page.machineId === target.thread.machineId && page.threadId === target.thread.threadId)
   }
 
-  /** Looks for what changed since last time (a thread needs you, finished, failed) and for limits running out. */
   private checkAlerts(state: FleetState) {
     const { alerts } = state.settings
-    // Threads behind pages are not pinned or listed, so look them up by id.
     const pageThreads = state.settings.threadPages.flatMap(p => { const t = this.fleet.machine(p.machineId)?.thread(p.threadId); return t ? [t] : [] })
     const pageKeys = new Set(pageThreads.map(keyOf))
     const next = snapshotOf([...state.threads, ...state.others, ...pageThreads], pageKeys)
@@ -1199,11 +1716,10 @@ export class GlassesController {
     const warnings = limitWarnings(usageAccounts(this.pageMachines()), alerts.limitPercent, Date.now())
     const { fresh, active } = freshWarnings(warnings, this.limitActive)
     this.limitActive = active
-    const limit: Alert[] = this.page === 'usage' ? [] : fresh.map(w => ({ key: w.key, text: `${MARK.ask} ${w.text}`, action: 'usage' as const }))
+    const limit: Alert[] = this.page === 'usage' ? [] : fresh.map(w => ({ key: w.key, text: w.text, action: 'usage' as const }))
     this.showAlert(summarize([...limit, ...changes]))
   }
 
-  /** What a tap does on an alert: open the thread, or go to Usage. */
   private followAlert(): boolean {
     const alert = this.activeAlert()
     if (!alert?.action) return false
@@ -1220,13 +1736,11 @@ export class GlassesController {
     return true
   }
 
-  /** While an alert shows, the menu offers to open what it is about. */
   private alertMenu(): Array<[number, string]> {
     const alert = this.activeAlert()
-    return alert?.action ? [[MENU_OPEN_ALERT, alert.action === 'usage' ? 'Open Usage' : `Open: ${alert.text.replace(/^\S+\s/, '')}`]] : []
+    return alert?.action ? [[MENU_OPEN_ALERT, alert.action === 'usage' ? 'Open Usage' : `Open: ${alert.text.replace(/^[★▶●■] /, '')}`]] : []
   }
 
-  /** Canned replies in the thread menu: one tap sends the words. */
   private quickMenu(): Array<[number, string]> {
     if (this.hold || this.recorder.busy) return []
     return this.fleet.state.settings.quickReplies.slice(0, 5).map((text, i) => [MENU_QUICK + i, text])
@@ -1238,17 +1752,21 @@ export class GlassesController {
     if (!thread || !machine || this.screen !== 'thread') return
     try {
       await machine.sendText(thread, text)
-      this.scroll = jumpToBottom(this.scroll)
-      await this.showNotice(`● sent: ${text}`, 3000)
+      this.article = null
+      this.followTail = true
+      this.revealChars = 0
+      this.ensureTypewriter()
+      await this.showNotice(`Sent: ${text}`, 2500)
     } catch (error) {
       await this.showNotice(error, 6000)
     }
   }
 
-  /** The glasses menu (tap, then long press) on screens that can record. */
+  // --- voice -------------------------------------------------------------------------------
+
   private voiceMenu(): Array<[number, string]> {
     if (this.hold) return [[MENU_CANCEL_SEND, 'Cancel voice send']]
-    if (this.latched && this.recorder.busy) return [[MENU_SEND_NOW, 'Send recording'], [MENU_DISCARD, 'Discard recording']]
+    if (this.recorder.paused || (this.latched && this.recorder.busy)) return [[MENU_SEND_NOW, 'Send recording'], [MENU_DISCARD, 'Discard recording']]
     return [[MENU_RECORD, 'Record hands-free']]
   }
 
@@ -1256,21 +1774,17 @@ export class GlassesController {
     if (this.hold || this.recorder.busy) return
     this.latched = true
     await this.startRecording()
-    if (!this.recorder.busy) this.latched = false // the mic did not open, or the screen cannot record
+    if (!this.recorder.busy) this.latched = false
   }
 
   private async startRecording() {
     if (this.hold) return
     if (this.screen === 'answer' && this.answer?.request.kind !== 'question') return
     const onPage = this.screen === 'list' && this.page !== null && isThreadPage(this.page)
-    if ((this.screen !== 'thread' && this.screen !== 'compose' && this.screen !== 'answer' && !onPage) || this.sending) return
+    if ((this.screen !== 'thread' && this.screen !== 'rich' && this.screen !== 'compose' && this.screen !== 'answer' && !onPage) || this.sending) return
     if (this.recorder.busy && !this.recorder.paused) return
     const resuming = this.recorder.paused
-    // Open the request socket now so sending on release doesn't wait for a handshake.
-    const pageMeta = onPage ? this.threadPage(this.page!) : undefined
-    const target = this.screen === 'compose' ? this.fleet.defaultMachine
-      : pageMeta ? this.fleet.machine(pageMeta.machineId) : this.current && this.machineOf(this.current)
-    target?.warm()
+    this.voiceTarget()?.machine.warm()
     this.clearNotice()
     if (!resuming) this.levels = Array.from({ length: LEVEL_SLOTS }, () => levelGlyph(0))
     const pending = this.refresh()
@@ -1281,78 +1795,103 @@ export class GlassesController {
     await this.refresh()
   }
 
+  private voiceTarget(): VoiceTarget | null {
+    if (this.screen === 'compose') {
+      const machine = this.fleet.defaultMachine
+      return machine ? { kind: 'new', machine, forPage: this.composeKind === 'page' } : null
+    }
+    const meta = this.screen === 'list' && this.page && isThreadPage(this.page) ? this.threadPage(this.page) : undefined
+    if (meta) {
+      const machine = this.fleet.machine(meta.machineId)
+      const thread = machine?.thread(meta.threadId)
+      return machine && thread ? { kind: 'page', machine, thread } : null
+    }
+    const thread = this.current
+    const machine = thread && this.machineOf(thread)
+    if (!thread || !machine) return null
+    if (this.screen !== 'answer') return { kind: 'reply', machine, thread }
+    const a = this.answer
+    return a?.request.kind === 'question' ? { kind: 'answer', machine, requestId: a.request.requestId, questionId: a.request.questions[a.q].id } : null
+  }
+
   private async stopAndSend() {
     this.latched = false
     const recording = await this.recorder.release()
     if (!recording) return this.refresh()
-    // Nothing is uploaded unless it is audible speech.
     const problem = audioProblem(recording.pcm)
     if (problem) return this.showNotice(AUDIO_PROBLEM_TEXT[problem])
-    const ms = durationMs(recording.pcm)
+    const target = this.voiceTarget()
+    if (!target) return this.showNotice('Not sent: its thread or machine is gone.', 6000)
 
-    const wav = pcm16ToWav(recording.pcm)
-    // A spoken answer to the current question.
-    if (this.screen === 'answer' && this.answer?.request.kind === 'question') {
-      const q = this.answer.request.questions[this.answer.q]
-      this.answer.voiced[q.id] = wav
-      delete this.answer.chosen[q.id]
+    this.sending = 'transcribing'
+    await this.refresh()
+    let text: string
+    try {
+      text = await target.machine.transcribe(recording.pcm)
+    } catch (error) {
+      this.sending = null
+      return this.showNotice(error, 8000)
+    }
+    this.sending = null
+    if (!text) return this.showNotice(AUDIO_PROBLEM_TEXT.silent)
+
+    if (target.kind === 'answer') {
+      const a = this.answer
+      if (this.screen !== 'answer' || a?.request.requestId !== target.requestId) return this.showNotice('That question has closed. Nothing was sent.')
+      if (!this.live.requests.some(r => r.requestId === target.requestId)) return this.closeAnswer('Answered somewhere else.')
+      a.spoken[target.questionId] = text
+      delete a.chosen[target.questionId]
       return this.nextQuestion()
     }
-    // A grace period to change your mind (set on the phone; 0 sends at once). A swipe sends now; the
-    // glasses menu (tap, then long press) cancels.
     const delay = this.fleet.state.settings.sendDelay
     if (delay > 0) {
-      const hold = startSendHold(() => void this.refresh(), delay)
-      this.hold = hold
-      void this.refresh() // the first tick fired before `this.hold` was set
-      const result = await hold.done
+      const send = startSendHold(() => void this.refresh(), delay)
+      this.hold = { send, heard: text }
+      void this.refresh()
+      const result = await send.done
       this.hold = null
       if (result === 'cancelled') return this.showNotice('Cancelled. Nothing was sent.', 3000)
     }
 
-    this.sending = true
+    this.sending = 'sending'
     await this.refresh()
     try {
-      const page = this.screen === 'list' && this.page && isThreadPage(this.page) ? this.threadPage(this.page) : undefined
-      if (this.screen === 'compose') await this.sendNewThread(wav)
-      else if (page) await this.sendToPage(page, wav)
-      else await this.sendReply(wav)
-      this.sending = false
-      if (this.screen === 'thread') await this.showNotice(`● sent ${(ms / 1000).toFixed(1)}s of audio, waiting for reply`)
+      if (target.kind === 'new') await this.sendNewThread(target.machine, text, target.forPage)
+      else await target.machine.sendText(target.thread, target.kind === 'page' ? `${text}\n\n${PAGE_CHANGE}` : text)
+      this.sending = null
+      if (target.kind === 'page') await this.showNotice('Sent. The page will update.', 3000)
+      if (target.kind === 'reply' && this.current && keyOf(this.current) === keyOf(target.thread)) {
+        this.article = null
+        this.followTail = true
+        this.revealChars = 0
+        if (this.screen === 'rich') this.screen = 'thread'
+        this.ensureTypewriter()
+        if (this.screen === 'thread') await this.showNotice('Sent — following live reply', 2500)
+      }
     } catch (error) {
-      this.sending = false
+      this.sending = null
       await this.showNotice(error, 8000)
     }
   }
 
-  private async sendReply(wav: Uint8Array) {
-    const thread = this.current
-    const machine = thread && this.machineOf(thread)
-    if (!thread || !machine) throw new Error('This thread is no longer available.')
-    await machine.sendVoice(thread, wav, voiceText(this.fleet.state.settings))
-    this.scroll = jumpToBottom(this.scroll)
+  private renderHeard() {
+    if (!this.hold) return
+    const lines = wrapWidth(this.hold.heard, CONTENT_W - 28).slice(0, 7)
+    return this.draw('heard', [
+      { slot: 'head', x: MARGIN_X, y: rowY(0), w: CONTENT_W, h: rowsH(1), text: `Sending in ${this.hold.send.left}`, brightness: BRIGHT },
+      {
+        slot: 'body', x: MARGIN_X, y: 38, w: CONTENT_W, h: 212, text: lines.join('\n'), brightness: MID,
+        borderWidth: 1, borderColor: 10, borderRadius: 8, paddingLength: 14,
+      },
+      { slot: 'status', x: MARGIN_X, y: 258, w: CONTENT_W, h: 26, text: 'swipe: send now · menu: cancel', brightness: DIM },
+    ], { menu: this.voiceMenu() })
   }
 
-  /** A voice message to the thread behind a page: what to change on it. */
-  private async sendToPage(page: ThreadPage, wav: Uint8Array) {
-    const machine = this.fleet.machine(page.machineId)
-    const thread = machine?.thread(page.threadId)
-    if (!machine || !thread) throw new Error('This page\'s thread is no longer available.')
-    await machine.sendVoice(thread, wav, `${voiceText(this.fleet.state.settings)}\n\nThis is about the page you keep for my glasses: reply with the whole updated page.`)
-    await this.showNotice('● sent, the page will update', 3000)
-  }
-
-  private async sendNewThread(wav: Uint8Array) {
-    const machine = this.fleet.defaultMachine
-    if (!machine) throw new Error('No T3 machine paired.')
+  private async sendNewThread(machine: Machine, text: string, forPage: boolean) {
     const settings = this.fleet.state.settings
-    const stamp = new Date().toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
-    const forPage = this.composeKind === 'page'
+    const stamp = new Date().toLocaleString('en-GB', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
     const title = forPage ? `Glasses page ${stamp}` : `Glasses ${stamp}`
-    const threadId = await machine.launch({
-      settings, title, text: forPage ? `${pagePrompt(this.composeUpdates)}\n\n${voiceText(settings)}` : voiceText(settings),
-      attachment: { name: `voice-${Date.now()}.wav`, mimeType: 'audio/wav', bytes: wav },
-    })
+    const threadId = await machine.launch({ settings, title, text: forPage ? `${pagePrompt(this.composeUpdates)}\n\n${text}` : text })
     if (forPage) {
       const id = threadPageId(machine.id, threadId)
       const page: ThreadPage = { id, machineId: machine.id, threadId, title: 'New page', updates: this.composeUpdates }
@@ -1365,14 +1904,13 @@ export class GlassesController {
       return this.switchPage(id)
     }
     const project = settings.projectId === SCRATCH ? '' : machine.projects().find(p => p.id === settings.projectId)?.title ?? ''
-    // The new thread may not be in the feed yet; open it from what we know and let the stream fill in.
+    // New threads always open pinned to the live streaming bottom so you watch the reply type out!
     await this.open(machine.thread(threadId) ?? {
       machineId: machine.id, machineLabel: machine.record.label, id: threadId, title, project,
       status: 'starting', needsInput: false, updatedAt: new Date().toISOString(), runStartedAt: new Date().toISOString(),
-    })
+    }, { follow: true })
   }
 
-  /** Keeps what was said; the user can continue, send, or discard. */
   private async pauseRecording() {
     if (await this.recorder.pause()) await this.refresh()
   }
@@ -1386,6 +1924,10 @@ export class GlassesController {
 
   // --- input -------------------------------------------------------------------------------
 
+  private onNativeList(): boolean {
+    return this.shownList !== null && (this.layout.startsWith('list:') || this.layout.startsWith('answer:'))
+  }
+
   private onEvent(event: EvenHubEvent) {
     const { OsEventTypeList: T } = this.sdk
     if (event.audioEvent) {
@@ -1397,7 +1939,6 @@ export class GlassesController {
       }
       return
     }
-    // A single tap is eventType 0, which protobuf omits, so default it only inside a present envelope.
     const typeOf = (envelope?: { eventType?: EventType }) => (envelope ? envelope.eventType ?? T.CLICK_EVENT : null)
     const sys = typeOf(event.sysEvent)
     const text = typeOf(event.textEvent)
@@ -1405,40 +1946,53 @@ export class GlassesController {
     const any = (type: EventType) => sys === type || text === type || list === type
 
     if (any(T.SYSTEM_EXIT_EVENT) || any(T.ABNORMAL_EXIT_EVENT)) {
-      this.hold?.cancel()
+      this.hold?.send.cancel()
       void this.cancelRecording()
       return
     }
-    // The glasses' own menu (tap, then long press).
     if (event.menuItemClickEvent) {
       const item = event.menuItemClickEvent.itemID ?? -1
       if (item === MENU_CANCEL_SEND) {
-        if (this.hold) this.hold.cancel()
+        if (this.hold) this.hold.send.cancel()
         else void this.showNotice('Nothing to cancel.', 2000)
       } else if (item >= MENU_PAGE && item < MENU_PAGE + this.pages.length) {
         this.switchPage(this.pages[item - MENU_PAGE])
       } else if (item >= MENU_QUICK && item < MENU_QUICK + 5) {
         const reply = this.fleet.state.settings.quickReplies[item - MENU_QUICK]
         if (reply) void this.sendQuick(reply)
-      } else if (item === MENU_BACK) {
-        this.usageDriver = null; this.pageCursor = 0; this.pageTop = 0; this.armed = null
-        void this.renderList()
-      } else if (item === MENU_TASK_RUN) {
-        void this.runSelectedTask()
       } else if (item === MENU_TASK_PAUSE) {
-        void this.toggleSelectedTask()
+        void this.toggleChosenTask()
       } else if (item === MENU_PAGE_REFRESH) {
         void this.refreshThreadPage()
       } else if (item === MENU_OPEN_ALERT) {
         this.followAlert()
       } else if (item === MENU_ALLOW || item === MENU_DENY) {
         void this.decideDashboard(item === MENU_ALLOW ? 'allow' : 'deny')
+      } else if (item === MENU_RICH_VIEW) {
+        this.openRich(0)
+      } else if (item === MENU_FOLLOW_TAIL) {
+        this.followTail = true
+        this.revealChars = Math.max(0, this.latestReplyText().length - 64)
+        this.ensureTypewriter()
+        void this.renderThread()
+      } else if (item === MENU_STOP_TURN) {
+        void this.stopCurrentTurn()
+      } else if (item === MENU_IMPLEMENT_PLAN) {
+        void this.implementCurrentPlan()
+      } else if (item === MENU_TOGGLE_PLAN) {
+        void this.toggleCurrentPlanMode()
+      } else if (item === MENU_SETTLE) {
+        void this.settleCurrentThread()
+      } else if (item === MENU_SEND_ANSWER) {
+        if (this.screen === 'answer') void this.chooseAnswer({ key: DONE_KEY, label: 'Send answer' })
       } else if (item === MENU_REFRESH) {
-        for (const m of this.fleet.state.machines) this.fleet.machine(m.id)?.refreshInsights(true)
+        if (this.screen === 'answer') void this.closeAnswer()
+        else if (this.screen === 'rich') this.closeRich()
+        else for (const m of this.fleet.state.machines) this.fleet.machine(m.id)?.refreshInsights(true)
+      } else if (item === MENU_NEW_THREAD) {
+        void this.openCompose('thread')
       } else if (item === MENU_NEW_PAGE) {
         void this.openCompose('page')
-      } else if (item === MENU_JUMP_TOP && this.screen === 'list') {
-        this.jumpToTop()
       } else if (item === MENU_RECORD) {
         void this.startHandsFree()
       } else if (item === MENU_SEND_NOW) {
@@ -1448,15 +2002,12 @@ export class GlassesController {
       }
       return
     }
-    // While a send is counting down, a swipe sends now. Everything else waits; cancelling is in the menu,
-    // so a double tap meant for a notification cannot cancel it by accident.
     if (this.hold) {
-      if (text === T.SCROLL_TOP_EVENT || text === T.SCROLL_BOTTOM_EVENT) this.hold.sendNow()
-      else if (any(T.FOREGROUND_EXIT_EVENT)) this.hold.pause() // the menu or a notification is up
-      else if (any(T.FOREGROUND_ENTER_EVENT)) this.hold.resume()
+      if (text === T.SCROLL_TOP_EVENT || text === T.SCROLL_BOTTOM_EVENT) this.hold.send.sendNow()
+      else if (any(T.FOREGROUND_EXIT_EVENT)) this.hold.send.pause()
+      else if (any(T.FOREGROUND_ENTER_EVENT)) this.hold.send.resume()
       return
     }
-    // Something else took the screen (a notification, the Even menu): pause, don't lose the recording.
     if (any(T.FOREGROUND_EXIT_EVENT)) {
       void this.pauseRecording()
       return
@@ -1464,25 +2015,28 @@ export class GlassesController {
     if (any(T.FOREGROUND_ENTER_EVENT)) { void this.fleet.machine(this.current?.machineId ?? this.fleet.defaultMachine?.id)?.poll(); return }
 
     if (any(T.DOUBLE_CLICK_EVENT)) {
-      // Double taps while talking are usually dismissing notifications. Pause on the first; while
-      // paused, ignore them so the recording survives a stack of notifications.
       if (this.recorder.recording || (this.recorder.busy && !this.recorder.paused)) void this.pauseRecording()
       else if (this.recorder.paused) return
       else if (this.screen === 'answer') void this.closeAnswer()
+      else if (this.screen === 'rich') this.closeRich()
       else if (this.screen === 'thread') void this.closeThread()
-      else if (this.screen === 'compose') { this.screen = 'list'; void this.renderList() }
+      else if (this.screen === 'compose') { this.screen = 'list'; this.shownList = null; void this.renderList() }
       else if (this.armed) { this.armed = null; void this.renderList() }
-      else if (this.page === 'usage' && this.usageDriver) { this.usageDriver = null; this.pageCursor = 0; this.pageTop = 0; void this.renderList() }
+      else if (this.page === 'usage' && this.usageDriver) { this.resetPage(); void this.renderList() }
+      else if (this.listWindow > 0) { this.listWindow = 0; this.shownList = null; void this.renderList() }
       else if (this.page !== this.fleet.state.settings.startPage) this.switchPage(this.fleet.state.settings.startPage)
       else void this.bridge.shutDownPageContainer(1)
       return
     }
     if (sys === T.LONG_PRESS_EVENT) {
-      if (this.latched && !this.recorder.paused) return // hands-free: the touchpad is not held
-      this.latched = false // holding to continue a paused hands-free recording goes back to push-to-talk
+      if (this.latched && !this.recorder.paused) return
+      this.latched = false
       if (this.screen === 'list' && this.page && isThreadPage(this.page)) void this.startRecording()
-      else if (this.screen === 'list') { if (this.page === 'pinned' || this.page === 'chats') this.jumpToTop() }
-      else void this.startRecording()
+      else if (this.screen === 'list') {
+        if (this.page === 'pinned' || this.page === 'chats') {
+          this.listWindow = 0; this.shownList = null; this.layout = ''; void this.renderList()
+        }
+      } else void this.startRecording()
       return
     }
     if (sys === T.LONG_PRESS_RELEASE_EVENT) {
@@ -1491,53 +2045,53 @@ export class GlassesController {
       return
     }
 
-    if (this.recorder.paused) {
-      if (any(T.CLICK_EVENT)) void this.stopAndSend()
-      else if (text === T.SCROLL_TOP_EVENT || text === T.SCROLL_BOTTOM_EVENT) void this.cancelRecording('Recording discarded.')
-      return
-    }
-
-    // A hands-free recording: tap sends. Swipes are ignored so a stray one cannot lose it.
-    if (this.latched && this.recorder.busy) {
+    if (this.recorder.paused || (this.latched && this.recorder.busy)) {
       if (any(T.CLICK_EVENT)) void this.stopAndSend()
       return
     }
 
     if (any(T.CLICK_EVENT)) {
       if (this.screen === 'status' && this.fleet.state.phase === 'unpaired') { void this.fleet.startDemo(); return }
-      if (this.screen === 'list' && this.page === 'usage') void this.tapUsage()
-      else if (this.screen === 'list' && this.page === 'dashboard') void this.tapDashboard()
-      else if (this.screen === 'list' && this.page === 'tasks') void this.tapTasks()
-      else if (this.screen === 'list' && this.page && isThreadPage(this.page)) { this.pageTop = 0; void this.renderList() }
-      else if (this.screen === 'list') this.openCursor()
-      else if (this.screen === 'answer') { if (!this.sending) void this.chooseAnswer() }
-      // Tap in a thread: answer what the agent is asking, or jump back to the newest message.
-      else if (this.screen === 'thread') {
-        if (this.scroll.following && this.live.requests[0]) void this.openAnswer(this.live.requests[0])
-        else { this.scroll = jumpToBottom(this.scroll); void this.renderThread() }
+      if (this.onNativeList()) {
+        const item = this.tappedItem(event)
+        if (!item) return
+        if (this.screen === 'answer') { if (!this.sending) void this.chooseAnswer(item); return }
+        if (this.page === 'tasks') void this.tapTasks(item)
+        else if (this.page === 'dashboard') void this.tapDashboard(item)
+        else if (this.page === 'usage') {
+          if (this.usageDriver) void this.tapAccount(item)
+          else this.tapUsageItem(item)
+        } else this.tapThreads(item)
+        return
+      }
+      if (this.screen === 'list' && this.page && isThreadPage(this.page) && this.pageChunks.chunks.length) {
+        this.pageChunks.at = 0
+        this.rewrite('body')
+        void this.renderList()
+      } else if (this.screen === 'rich') {
+        this.stepRich(1)
+      } else if (this.screen === 'thread') {
+        if (this.live.requests[0]) void this.openAnswer(this.live.requests[0])
+        else if (this.followTail) {
+          this.followTail = false
+          this.stopTypewriter()
+          this.article = null
+          void this.renderThread()
+        } else if (this.article && (this.article.at > 0 || this.liveSignature() !== this.article.seen)) {
+          this.refreshArticleToLatest()
+        } else if (this.richCards.length) {
+          this.openRich(0)
+        }
       }
       return
     }
 
+    // Native smooth-scrolling containers only fire these at the top/bottom edge (chunk pagination).
     if (text === T.SCROLL_TOP_EVENT || text === T.SCROLL_BOTTOM_EVENT) {
       const up = text === T.SCROLL_TOP_EVENT
-      if (this.screen === 'list' && (this.page === 'usage' || this.page === 'tasks' || this.page === 'dashboard')) {
-        this.armed = null
-        // Move the highlight when there is something to choose, otherwise scroll.
-        if (this.choices(this.pageLines()).length) this.pageCursor = Math.max(0, this.pageCursor + (up ? -1 : 1))
-        else this.pageTop = Math.max(0, this.pageTop + (up ? -1 : 1))
-        void this.renderList()
-      } else if (this.screen === 'list' && this.page && isThreadPage(this.page)) {
-        this.pageTop = Math.max(0, this.pageTop + (up ? -1 : 1))
-        void this.renderList()
-      } else if (this.screen === 'list') this.moveCursor(up ? -1 : 1)
-      else if (this.screen === 'answer' && this.answer) { this.answer.cursor += up ? -1 : 1; void this.renderAnswer() }
-      else if (this.screen === 'thread') {
-        const total = this.chat().length
-        this.scroll = up ? scrollOlder(this.scroll, total, THREAD_BODY_ROWS) : scrollNewer(this.scroll, total, THREAD_BODY_ROWS)
-        // Scrolling should feel immediate, not wait for the batched redraw.
-        void this.renderThread()
-      }
+      if (this.screen === 'rich') this.stepRich(up ? -1 : 1)
+      else if (this.screen === 'list' && this.page && isThreadPage(this.page)) this.turnChunk(!up)
+      else if (this.screen === 'thread') this.turnArticle(!up)
     }
   }
 }

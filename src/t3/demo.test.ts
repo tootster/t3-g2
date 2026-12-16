@@ -30,16 +30,18 @@ describe('DemoMachine', () => {
     demo.stop()
   })
 
-  it('answers a voice message with a reply that streams in and then completes', async () => {
+  it('transcribes a voice message without the network, and answers it with a reply that streams in and then completes', async () => {
     const demo = new DemoMachine(net, () => {})
     demo.start()
     let last: ThreadLive | null = null
     demo.openThread('d3', live => { last = live })
-    await demo.sendVoice({ id: 'd3' })
+    const text = await demo.transcribe()
+    expect(text).toMatch(/demo/)
+    await demo.sendText(demo.thread('d3')!, text)
     expect(demo.thread('d3')?.status).toBe('running')
     await vi.advanceTimersByTimeAsync(10_000)
     const messages = (last as unknown as ThreadLive).messages
-    expect(messages.at(-2)?.text).toBe('(voice message)')
+    expect(messages.at(-2)?.text).toBe(text)
     expect(messages.at(-1)).toMatchObject({ role: 'assistant', streaming: false })
     expect(messages.at(-1)?.text).toContain('demo mode')
     expect(demo.thread('d3')?.status).toBe('completed')

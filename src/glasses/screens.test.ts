@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { SAFETY_PX, textWidth } from './font'
+import { byteLength, SAFETY_PX, textWidth } from './font'
 import {
-  alignRight, attentionFirst, SEP_KEY, CLOCK_W, listDetail, titleWithDetail, formatClock, chatBar, chatLines, clock, listLayers, listHeader, listStart, markFor,
-  MAX_MESSAGES, NEW_ROW, rowY, scrollbar, spinner, levelGlyph, TEXT_W, threadRow, titleBadge,
+  alignRight, approvalView, attentionFirst, chatLines, choiceLayers, choiceStart, CLOCK_W, DONE_KEY, formatClock, FULL_W, headerSide,
+  historyLines, levelGlyph, listDetail, listLabel, listWindow, MAX_MESSAGES, MORE_KEY, NEW_ITEM, questionView, rowY, RULE, SCROLL_TEXT_W, SEP_KEY,
+  spinner, tailFollowText, threadItem, threadItems, threadMetaLine, thumb, titleBadge, titleWithDetail, type ListItem,
 } from './screens'
 import type { PinnedThread, ThreadMessage } from '../t3/types'
 
@@ -12,6 +13,7 @@ const thread = (over: Partial<PinnedThread> = {}): PinnedThread => ({
 })
 const msg = (role: string, text: string, streaming = false): ThreadMessage => ({ id: text, role, text, streaming, createdAt: '' })
 const NOW = Date.parse('2026-01-01T01:00:00Z')
+const texts = (lines: Array<{ text: string }>) => lines.map(l => l.text)
 
 describe('geometry', () => {
   it('fits 10 rows of 27 px inside 288 px', () => {
@@ -19,148 +21,201 @@ describe('geometry', () => {
   })
 })
 
-describe('marks', () => {
-  it('ranks needs-you over running over the rest', () => {
-    expect(markFor('running', true, false)).toBe('ask')
-    expect(markFor('running', false, true)).toBe('run')
-    expect(markFor('completed', false, true)).toBe('new')
-    expect(markFor('completed', false, false)).toBe('done')
-    expect(markFor('failed', false, false)).toBe('fail')
-    expect(markFor('cancelled', false, false)).toBe('stop')
+describe('header', () => {
+  const at = (h: number, m: number) => new Date(2026, 9, 27, h, m)
+  it('shows the time in 24 hours, or not at all', () => {
+    expect(formatClock(at(17, 42), '24h')).toBe('17:42')
+    expect(formatClock(at(0, 7), '24h')).toBe('00:07')
+    expect(formatClock(at(15, 5), 'off')).toBe('')
   })
-})
-
-describe('list', () => {
-  const rows = [NEW_ROW, threadRow(thread({ status: 'running', runStartedAt: '2026-01-01T00:58:55Z' }), false, NOW), threadRow(thread({ title: 'x'.repeat(200) }), false, NOW)]
-  it('puts the run timer and ages in the right column', () => {
-    expect(rows[1].side).toBe('1:05')
-    expect(rows[2].side).toBe('1h')
+  it('names the page beside the time, in room that does not change as the minutes tick', () => {
+    const a = headerSide('Dashboard', '17:42')
+    expect(a.text.trimStart()).toBe('Dashboard  17:42')
+    expect(headerSide('Dashboard', '00:00').widthPx).toBe(a.widthPx)
+    expect(textWidth(a.text)).toBeLessThanOrEqual(a.widthPx - SAFETY_PX)
+    for (let h = 0; h < 24; h++) for (const m of [0, 8, 41, 59]) expect(textWidth(formatClock(at(h, m), '24h')) + SAFETY_PX).toBeLessThanOrEqual(CLOCK_W)
   })
-  it('puts the selected row alone on the bright layer, at the same line position', () => {
-    const { dim, bright } = listLayers(rows, 1, 0, 556)
-    const d = dim.split('\n'), b = bright.split('\n')
-    expect(d).toHaveLength(3)
-    expect(b).toHaveLength(3)
-    expect(b[1].startsWith('▶ ')).toBe(true)
-    expect(d[1]).toBe('')
-    expect(b[0]).toBe('')
-    expect(d[0].startsWith('+ New thread')).toBe(true)
+  it('cuts a long page name rather than the summary beside it', () => {
+    expect(headerSide('My open pull requests and their CI runs', '17:42').widthPx).toBeLessThan(260)
+    expect(headerSide('Usage', '').text.trimStart()).toBe('Usage')
   })
-  it('keeps every row on one line, side value right-aligned at the edge', () => {
-    const { dim, bright } = listLayers(rows, 1, 0, 556)
-    for (const line of [...dim.split('\n'), ...bright.split('\n')]) expect(textWidth(line)).toBeLessThanOrEqual(556)
-    const running = bright.split('\n')[1]
-    expect(running.trimEnd().endsWith('1:05')).toBe(true)
-    expect(textWidth(running)).toBeGreaterThan(556 - 20)
-  })
-  it('right-aligns the side column', () => {
+  it('right-aligns with spaces', () => {
     const padded = alignRight('12h', 80)
     expect(padded.trimStart()).toBe('12h')
     expect(textWidth(padded)).toBeLessThanOrEqual(80 - SAFETY_PX)
     expect(textWidth(padded)).toBeGreaterThan(80 - SAFETY_PX - 6)
   })
-  it('scrolls the window minimally to keep the cursor visible', () => {
-    expect(listStart(20, 0, 0, 9)).toBe(0)
-    expect(listStart(20, 12, 0, 9)).toBe(4)
-    expect(listStart(20, 5, 4, 9)).toBe(4)
-    expect(listStart(20, 2, 4, 9)).toBe(2)
+})
+
+describe('native list items', () => {
+  const minsAgo = (n: number) => new Date(NOW - n * 60_000).toISOString()
+  it('shows how long a thread has waited for you, and no timer that would freeze on a running one', () => {
+    expect(threadItem(thread({ title: 'Migrate billing to v2 API', needsInput: true, updatedAt: minsAgo(4) }), false, NOW).label).toBe('★ Migrate billing to v2 API  4m')
+    expect(threadItem(thread({ title: 'Fix flaky test', status: 'running', runStartedAt: minsAgo(3) }), false, NOW).label).toBe('▶ Fix flaky test')
+    expect(threadItem(thread({ title: 'Release notes', updatedAt: minsAgo(25) }), true, NOW).label).toBe('● Release notes  25m')
+    expect(threadItem(thread({ title: 'Rate limit', status: 'failed', updatedAt: minsAgo(120) }), false, NOW).label).toBe('■ Rate limit  2h')
   })
-  it('reads what needs you first, then what is running, and says so when it is quiet', () => {
-    const mac = [{ label: 'MacBook Pro', connected: true }]
-    expect(listHeader([thread({ needsInput: true }), thread({ needsInput: true })], mac).left).toBe('★ 2 need you')
-    expect(listHeader([thread()], mac).left).toBe('All quiet')
-    expect(listHeader([], mac).left).toBe('Nothing pinned')
+  it('gives settled threads a blank as wide as a mark, so every title lines up', () => {
+    const done = threadItem(thread({ title: 'Why did CI get slow?' }), false, NOW).label
+    expect(done.startsWith('     Why')).toBe(true)
+    expect(textWidth(done.slice(0, done.indexOf('W')))).toBe(textWidth('★ '))
+    expect(textWidth(NEW_ITEM.label.slice(0, NEW_ITEM.label.indexOf('N')))).toBe(textWidth('★ '))
   })
-  it('names the machine on the right, and says when some are offline', () => {
-    expect(listHeader([], [{ label: 'MacBook Pro', connected: true }]).right).toBe('● MacBook Pro')
-    expect(listHeader([], [{ label: 'MacBook Pro', connected: false }]).right).toBe('○ MacBook Pro')
-    const two = [{ label: 'a', connected: true }, { label: 'b', connected: true }]
-    expect(listHeader([], two).right).toBe('● 2 machines')
-    expect(listHeader([], [two[0], { label: 'b', connected: false }]).right).toBe('○ 1 of 2 online')
-    expect(listHeader([], []).right).toBe('')
+  it('keeps every item on one line: at most 58 bytes and the list width', () => {
+    for (const title of ['x'.repeat(120), 'W'.repeat(60), '▶'.repeat(40), 'Fix flaky checkout e2e test on the payment step']) {
+      const { label } = threadItem(thread({ title, needsInput: true }), false, NOW, 'storefront · MacBook Pro')
+      expect(byteLength(label)).toBeLessThanOrEqual(58)
+      expect(textWidth(label)).toBeLessThanOrEqual(FULL_W - 30)
+      expect(label.endsWith('  now') || label.endsWith('  1h')).toBe(true)
+    }
+    expect(byteLength(listLabel('★ '.repeat(40)))).toBeLessThanOrEqual(58)
   })
-  it('summarises with symbols', () => {
-    const mac = [{ label: 'MacBook Pro', connected: true }]
-    expect(listHeader([thread({ status: 'running' }), thread({ needsInput: true }), thread()], mac).left).toBe('★ 1 needs you   ▶ 1 running')
+  it('adds fixed details beside the title when there is room', () => {
+    expect(threadItem(thread({ title: 'Fix login' }), false, NOW, 'app').label).toBe('     Fix login · app  1h')
+  })
+  it('puts a divider before the threads that are not pinned', () => {
+    const list = ['a', 'b', 'c'].map(id => thread({ id, title: id }))
+    const keys = threadItems(list, t => ({ key: t.id, label: t.title }), 2).map(i => i.key)
+    expect(keys).toEqual(['a', 'b', SEP_KEY, 'c'])
+    expect(threadItems(list, t => ({ key: t.id, label: t.title })).map(i => i.key)).toEqual(['a', 'b', 'c'])
   })
 })
 
-describe('scrollbar', () => {
+describe('list windows', () => {
+  const entries: ListItem[] = Array.from({ length: 40 }, (_, i) => ({ key: `t${i}`, label: `Thread ${i}` }))
+  it('shows everything, then the last item, when it fits', () => {
+    const { items, window } = listWindow(entries.slice(0, 5), 0, [NEW_ITEM])
+    expect(items.map(i => i.key)).toEqual(['t0', 't1', 't2', 't3', 't4', 'new'])
+    expect(window).toBe(0)
+  })
+  it('stays within the firmware\'s 20 items, ending in ▼ More with what is left', () => {
+    const first = listWindow(entries, 0, [NEW_ITEM]).items
+    expect(first).toHaveLength(20)
+    expect(first.at(-2)?.key).toBe('new')
+    expect(first.at(-1)).toEqual({ key: MORE_KEY, label: '▼ 22 more' })
+    const last = listWindow(entries, 2, [NEW_ITEM]).items
+    expect(last.map(i => i.key)).toEqual(['t36', 't37', 't38', 't39', 'new'])
+  })
+  it('keeps the window in range when the list shrinks', () => {
+    expect(listWindow(entries.slice(0, 3), 4).window).toBe(0)
+  })
+})
+
+describe('ordering', () => {
+  const named = (id: string, over: Partial<PinnedThread> = {}) => thread({ id, title: id, status: 'completed', ...over })
+  it('puts what needs you first, then what is running, then new replies and failures, then the rest', () => {
+    const list = [named('a'), named('b'), named('c', { needsInput: true }), named('d', { status: 'failed' }), named('e', { status: 'running' })]
+    const unread = (t: PinnedThread) => t.id === 'b' || t.id === 'e' // a running thread's updates are not "new"
+    expect(attentionFirst(list, unread).map(t => t.id)).toEqual(['c', 'e', 'b', 'd', 'a'])
+  })
+})
+
+describe('thumb', () => {
   it('is empty when everything fits', () => {
-    expect(scrollbar(5, 0, 9)).toEqual({ track: '', thumb: '' })
+    expect(thumb(5, 0, 8)).toBe('')
   })
-  it('puts the bright thumb where the view is, and the dim track everywhere else', () => {
-    const top = scrollbar(18, 0, 9)
-    expect(top.thumb.split('\n').slice(0, 5)).toEqual(['┃', '┃', '┃', '┃', '┃'])
-    expect(top.track.split('\n').slice(0, 6)).toEqual(['', '', '', '', '', '│'])
-    const bottom = scrollbar(18, 9, 9)
-    expect(bottom.thumb.split('\n').at(-1)).toBe('┃')
-    expect(bottom.track.split('\n')[0]).toBe('│')
-  })
-  it('sits at the bottom while the chat follows the latest', () => {
-    const bar = chatBar(40, 8, 0)
-    expect(bar.thumb.split('\n').at(-1)).toBe('┃')
-    expect(bar.track.split('\n')[0]).toBe('│')
+  it('marks where the view is with a short thumb and no track', () => {
+    expect(thumb(16, 0, 8).split('\n')).toEqual(['┃', '┃', '', '', '', '', '', ''])
+    expect(thumb(9, 1, 8).split('\n')).toEqual(['', '', '', '', '', '', '┃', '┃'])
+    expect(thumb(80, 36, 8).split('\n').filter(Boolean)).toHaveLength(1)
   })
 })
 
 describe('chat lines', () => {
   it('marks your lines, separates turns, and ends a streaming reply with an ellipsis', () => {
-    expect(chatLines([msg('user', 'hi'), msg('system', 'x'), msg('assistant', 'hello', true)])).toEqual(['> hi', '', 'hello…'])
+    expect(texts(chatLines([msg('user', 'hi'), msg('system', 'x'), msg('assistant', 'hello', true)]))).toEqual(['> hi', '', 'hello…'])
+  })
+  it('dims your lines and other agents\', not the replies', () => {
+    const fromAgent: ThreadMessage = { ...msg('user', 'CI is blocked'), createdBy: 'agent', senderThreadId: 't9' }
+    const lines = chatLines([msg('user', 'hi'), fromAgent, msg('assistant', 'On it.')])
+    expect(lines.filter(l => l.text).map(l => l.dim)).toEqual([true, true, false])
   })
   it('keeps your messages to one line, cut with an ellipsis', () => {
-    const lines = chatLines([msg('user', 'word '.repeat(80)), msg('assistant', 'ok')])
+    const lines = texts(chatLines([msg('user', 'word '.repeat(80)), msg('assistant', 'ok')]))
     expect(lines[0].startsWith('> ')).toBe(true)
     expect(lines[0].endsWith('…')).toBe(true)
-    expect(textWidth(lines[0])).toBeLessThanOrEqual(TEXT_W)
+    expect(textWidth(lines[0])).toBeLessThanOrEqual(FULL_W)
     expect(lines).toEqual([lines[0], '', 'ok'])
   })
-  it('uses the full width but never exceeds it', () => {
-    const lines = chatLines([msg('assistant', 'word '.repeat(200))])
-    for (const line of lines) expect(textWidth(line)).toBeLessThanOrEqual(TEXT_W)
-    expect(textWidth(lines[0])).toBeGreaterThan(TEXT_W - 60)
+  it('uses the full width, with no scrollbar beside it, but never exceeds it', () => {
+    const lines = texts(chatLines([msg('assistant', 'word '.repeat(200))]))
+    for (const line of lines) expect(textWidth(line)).toBeLessThanOrEqual(FULL_W)
+    expect(textWidth(lines[0])).toBeGreaterThan(FULL_W - 60)
   })
   it('only keeps the last few messages', () => {
     const many = Array.from({ length: 40 }, (_, i) => msg('assistant', `m${i}`))
-    const lines = chatLines(many)
+    const lines = texts(chatLines(many))
     expect(lines.filter(Boolean)).toHaveLength(MAX_MESSAGES)
     expect(lines.at(-1)).toBe('m39')
   })
   it('shows a message from another agent as one line with the sending thread name', () => {
     const fromAgent: ThreadMessage = { ...msg('user', 'GATE2 → DESK: #6707 not merged yet because the proof heading is missing'), createdBy: 'agent', senderThreadId: 't9' }
-    const lines = chatLines([fromAgent, msg('assistant', 'On it.')], TEXT_W, MAX_MESSAGES, id => (id === 't9' ? 'Keel gate runner 2' : undefined))
+    const lines = texts(chatLines([fromAgent, msg('assistant', 'On it.')], FULL_W, MAX_MESSAGES, id => (id === 't9' ? 'Keel gate runner 2' : undefined)))
     expect(lines[0].startsWith('▷ Keel gate runner 2: GATE2 → DESK')).toBe(true)
-    expect(textWidth(lines[0])).toBeLessThanOrEqual(TEXT_W)
+    expect(textWidth(lines[0])).toBeLessThanOrEqual(FULL_W)
     expect(lines.slice(1)).toEqual(['', 'On it.'])
   })
   it('falls back to "agent" when the sending thread is unknown', () => {
-    const lines = chatLines([{ ...msg('user', 'hi'), createdBy: 'agent' }])
-    expect(lines).toEqual(['▷ agent: hi'])
+    expect(texts(chatLines([{ ...msg('user', 'hi'), createdBy: 'agent' }]))).toEqual(['▷ agent: hi'])
   })
-  it('collapses our voice prompt', () => {
-    expect(chatLines([msg('user', 'Voice message from my Even G2 glasses, attached...')])).toEqual(['> (voice message)'])
+  it('collapses our old voice prompt', () => {
+    const old = 'Voice message from my Even G2 glasses (WAV attached). Transcribe it locally.\n\nI read your reply on small glasses.'
+    expect(texts(chatLines([msg('user', old)]))).toEqual(['> (voice message)'])
+  })
+  it('drops the blank line between messages when compact', () => {
+    const ms = [msg('user', 'hi'), msg('assistant', 'hello')]
+    expect(texts(chatLines(ms))).toEqual(['> hi', '', 'hello'])
+    expect(texts(chatLines(ms, undefined, undefined, undefined, false))).toEqual(['> hi', 'hello'])
+  })
+})
+
+describe('reading back', () => {
+  it('puts the newest turn first (prompt then reply), separated by a rule', () => {
+    const lines = historyLines([msg('user', 'first ask'), msg('assistant', 'first answer'), msg('user', 'second ask'), msg('assistant', 'second answer', true)])
+    expect(lines).toEqual(['› second ask', '', 'second answer…', '', RULE, '', '› first ask', '', 'first answer'])
+  })
+  it('shows other agents\' messages wrapped cleanly', () => {
+    const long = 'word '.repeat(60)
+    const lines = historyLines([{ ...msg('user', long), createdBy: 'agent', senderThreadId: 't9' }], 400, () => 'Gate')
+    expect(lines.length).toBeGreaterThan(2)
+    expect(lines[0].startsWith('▷ Gate: word')).toBe(true)
+    for (const line of lines) expect(textWidth(line)).toBeLessThanOrEqual(400)
+  })
+  it('pins live streaming tail-follow to the trailing lines with a live typing cursor', () => {
+    const longReply = Array.from({ length: 12 }, (_, i) => `Step ${i + 1}: verified this module cleanly.`).join('\n')
+    const partial = tailFollowText([msg('user', 'Run checks'), msg('assistant', longReply, true)], SCROLL_TEXT_W, 40, 'Opus 5.5 · app')
+    expect(partial.text).toContain('OPUS 5.5')
+    expect(partial.text).toContain('┃')
+    expect(partial.totalChars).toBe(longReply.length)
+
+    const full = tailFollowText([msg('user', 'Run checks'), msg('assistant', longReply, true)], SCROLL_TEXT_W, longReply.length, 'Opus 5.5 · app', undefined, 6, true)
+    const rows = full.text.split('\n')
+    expect(rows.length).toBeLessThanOrEqual(6)
+    expect(full.text).toContain('Step 12:')
+    expect(full.text).not.toContain('Step 1:')
+    expect(threadMetaLine({ modelLabel: 'Opus 5.5', modelEffort: 'ultracode', project: 'storefront' })).toBe('Opus 5.5 · ultracode  ·  storefront')
   })
 })
 
 describe('live indicators', () => {
-  it('cycles the spinner', () => {
-    expect(new Set(Array.from({ length: 6 }, (_, i) => spinner(i))).size).toBeGreaterThan(3)
+  it('cycles a spinner with no flat frame', () => {
+    const frames = Array.from({ length: 8 }, (_, i) => spinner(i))
+    expect(new Set(frames).size).toBe(5)
+    expect(frames).not.toContain('▁')
   })
   it('maps silence low and loud speech high', () => {
     expect(levelGlyph(0)).toBe('▁')
     expect(levelGlyph(32767)).toBe('█')
     expect(['▄', '▅', '▆']).toContain(levelGlyph(2500))
   })
-  it('badges the title', () => {
+  it('says how the thread stands, with marks only for what needs attention', () => {
     expect(titleBadge('run', 65_000)).toBe('▶ 1:05')
     expect(titleBadge('ask', null)).toBe('★ needs you')
-    expect(clock(3_725_000)).toBe('1:02:05')
+    expect(titleBadge('fail', null)).toBe('■ failed')
+    expect(titleBadge('stop', null)).toBe('stopped')
+    expect(titleBadge('done', null)).toBe('done')
   })
 })
-
-import { DEFAULT_VOICE_PROMPT } from '../config'
-import { voiceText } from '../settings'
-import { approvalView, buildRows, choiceLayers, choiceStart, DONE_KEY, loadedFor, PAGE_SIZE, questionView } from './screens'
 
 describe('answer screens', () => {
   const q = { header: 'Library', question: 'Which charting library should we use?', options: [{ label: 'Recharts', description: '98 kB' }, { label: 'Visx' }] }
@@ -171,144 +226,65 @@ describe('answer screens', () => {
     expect(v.prompt).toEqual(['Which charting library should we use?'])
     expect(v.rows.map(r => `${r.mark} ${r.label}`)).toEqual(['○ Recharts', '● Visx'])
   })
-  it('adds checkboxes and a Done row for multi-select', () => {
+  it('adds checkboxes and a Send answer row for multi-select', () => {
     const v = questionView({ ...q, multiSelect: true }, 1, 2, ['Recharts'], false)
-    expect(v.rows.map(r => r.mark)).toEqual(['■', '□', '▶'])
-    expect(v.rows.at(-1)).toMatchObject({ key: DONE_KEY, label: 'Done (1)' })
+    expect(v.rows.map(r => r.mark)).toEqual(['■', '□', '→'])
+    expect(v.rows.at(-1)).toMatchObject({ key: DONE_KEY, label: 'Send answer (1)' })
+    expect(choiceLayers(v.rows, 0, 0, 8).dim.split('\n').at(-1)).toBe('→ Send answer (1)')
   })
-  it('says when the answer was given by voice', () => {
-    expect(questionView(q, 0, 1, [], true).side).toBe('● answered by voice')
+  it('says when the answer was given by voice, in words', () => {
+    expect(questionView(q, 0, 1, [], true).side).toBe('answered by voice')
     expect(questionView(q, 0, 1, [], false).head).toBe('★ Question')
   })
-  it('shows approvals with their options and a muted deny', () => {
+  it('shows approvals as plain options: brightness alone marks the one a tap picks', () => {
     const v = approvalView('Run a command?', 'pnpm db:migrate', [{ decision: 'accept', label: 'Allow' }, { decision: 'decline', label: 'Deny' }])
     expect(v.head).toBe('★ Run a command?')
-    expect(v.rows.map(r => `${r.mark} ${r.label}`)).toEqual(['▶ Allow', '□ Deny'])
+    expect(choiceLayers(v.rows, 0, 0, 6).dim.split('\n')).toEqual(['Allow', 'Deny'])
   })
-  it('lays each option out as its label with the description under it, cursor option bright', () => {
+  it('keeps every option on the dim layer and the cursor\'s again on the bright one, so a step is one write', () => {
     const v = questionView(q, 0, 1, [], false)
-    const { dim, bright } = choiceLayers(v.rows, 1, 0, 6)
-    expect(dim.split('\n')).toEqual(['○ Recharts', '     98 kB', ''])
-    expect(bright.split('\n')).toEqual(['', '', '○ Visx'])
+    const one = choiceLayers(v.rows, 0, 0, 6)
+    const two = choiceLayers(v.rows, 1, 0, 6)
+    expect(one.dim.split('\n')).toEqual(['○ Recharts', '     98 kB', '○ Visx'])
+    expect(two.dim).toBe(one.dim)
+    expect(one.bright.split('\n')).toEqual(['○ Recharts', '     98 kB', ''])
+    expect(two.bright.split('\n')).toEqual(['', '', '○ Visx'])
   })
-  it('wraps a long description instead of cutting it, more for the chosen option', () => {
-    const long = 'Reads the whole repository first, then proposes a plan, waits for your sign-off, and only then edits files, running the tests after every change so a regression is caught early.'
+  it('wraps a long description to three lines under every option, the same whichever is highlighted', () => {
+    const long = 'Reads the whole repository first, then proposes a plan, waits for your sign-off, and only then edits files, running the tests after every change so a regression is caught early, and writes up what changed.'
     const rows = [{ key: 'a', label: 'Careful', detail: long, mark: '○' }, { key: 'b', label: 'Fast', detail: long, mark: '○' }]
-    const lines = (cursor: number) => choiceLayers(rows, cursor, 0, 10)
-    const first = lines(0)
-    expect(first.bright.split('\n').filter(Boolean).length).toBeGreaterThan(3)
-    expect(first.dim.split('\n').filter(Boolean)).toHaveLength(3) // label + 2 lines, the second ending in an ellipsis
-    expect(first.dim).toMatch(/…/)
-    for (const line of [...first.bright.split('\n'), ...first.dim.split('\n')]) expect(textWidth(line)).toBeLessThan(576)
+    const { dim } = choiceLayers(rows, 0, 0, 10)
+    expect(dim.split('\n').filter(Boolean)).toHaveLength(8) // label + 3 lines, each
+    expect(dim.split('\n')[3]).toMatch(/…$/)
+    expect(choiceLayers(rows, 1, 0, 10).dim).toBe(dim)
+    for (const line of dim.split('\n')) expect(textWidth(line)).toBeLessThan(576)
   })
-  it('scrolls by option so the chosen one is always fully shown', () => {
+  it('pages through options that do not fit, saying where the cursor is', () => {
     const rows = Array.from({ length: 6 }, (_, i) => ({ key: `k${i}`, label: `Option ${i}`, detail: 'A short note about it', mark: '○' }))
     expect(choiceStart(rows, 1, 0, 6)).toBe(0)
-    expect(choiceStart(rows, 3, 0, 6)).toBeGreaterThan(0)
-    const start = choiceStart(rows, 5, 0, 6)
-    expect(choiceLayers(rows, 5, start, 6).bright.split('\n').some(l => l.includes('Option 5'))).toBe(true)
-    expect(choiceStart(rows, 0, 4, 6)).toBe(0)
-  })
-})
-
-describe('buildRows', () => {
-  const many = Array.from({ length: 25 }, (_, i) => thread({ id: `t${i}`, title: `Thread ${i}` }))
-  const none = () => false
-  it('starts with + New thread and the first ten threads', () => {
-    const rows = buildRows(many, none, NOW)
-    expect(rows).toHaveLength(1 + PAGE_SIZE)
-    expect(rows[0].key).toBe('new')
-    expect(rows.at(-1)?.key).toBe('m:t9')
-  })
-  it('shows everything when there are fewer than a page', () => {
-    expect(buildRows(many.slice(0, 4), none, NOW)).toHaveLength(5)
-  })
-  it('has no show more row: more threads just load as you scroll', () => {
-    expect(buildRows(many, none, NOW).some(r => /more|less/i.test(r.title))).toBe(false)
-    expect(buildRows(many, none, NOW, undefined, 20)).toHaveLength(21)
-  })
-})
-
-describe('loadedFor', () => {
-  it('loads the next ten when the cursor reaches the last loaded thread', () => {
-    expect(loadedFor(10, 10, 25)).toBe(20)
-    expect(loadedFor(20, 20, 25)).toBe(25)
-  })
-  it('does nothing while the cursor is earlier in the list', () => {
-    expect(loadedFor(10, 5, 25)).toBe(10)
-    expect(loadedFor(10, 9, 25)).toBe(10)
-  })
-  it('never loads past the total and keeps what is loaded', () => {
-    expect(loadedFor(25, 25, 25)).toBe(25)
-    expect(loadedFor(20, 3, 25)).toBe(20)
-  })
-})
-
-describe('a ticking timer never wraps the row', () => {
-  it('keeps the whole line inside the width for every second of a timer', () => {
-    for (let seconds = 0; seconds < 3600; seconds += 7) {
-      const row = threadRow(thread({ status: 'running', runStartedAt: new Date(NOW - seconds * 1000).toISOString() }), false, NOW)
-      const { bright } = listLayers([row], 0, 0, 576)
-      expect(textWidth(bright)).toBeLessThanOrEqual(576 - SAFETY_PX)
-    }
-  })
-})
-
-describe('density', () => {
-  it('compact chat drops the blank line between messages', () => {
-    const ms = [msg('user', 'hi'), msg('assistant', 'hello')]
-    expect(chatLines(ms)).toEqual(['> hi', '', 'hello'])
-    expect(chatLines(ms, undefined, undefined, undefined, false)).toEqual(['> hi', 'hello'])
-  })
-})
-
-describe('voice instructions in the chat', () => {
-  it('collapse to "(voice message)", with the reply-size note appended', () => {
-    expect(chatLines([msg('user', voiceText({ voicePrompt: DEFAULT_VOICE_PROMPT, density: 'compact' }))])).toEqual(['> (voice message)'])
-  })
-})
-
-describe('formatClock', () => {
-  const at = (h: number, m: number) => new Date(2026, 9, 27, h, m)
-  it('formats 12-hour, 24-hour and hidden', () => {
-    expect(formatClock(at(15, 5), '12h')).toBe('3:05 PM')
-    expect(formatClock(at(0, 7), '12h')).toBe('12:07 AM')
-    expect(formatClock(at(12, 0), '12h')).toBe('12:00 PM')
-    expect(formatClock(at(15, 5), '24h')).toBe('15:05')
-    expect(formatClock(at(0, 7), '24h')).toBe('00:07')
-    expect(formatClock(at(15, 5), 'off')).toBe('')
-  })
-  it('always fits the room reserved for it', () => {
-    for (let h = 0; h < 24; h++) for (const m of [0, 8, 41, 59]) {
-      const text = formatClock(at(h, m), '12h')
-      expect(textWidth(text) + SAFETY_PX).toBeLessThanOrEqual(CLOCK_W)
-    }
+    expect(choiceStart(rows, 3, 0, 6)).toBe(3) // the next page starts at the cursor
+    expect(choiceStart(rows, 2, 3, 6)).toBe(0) // and the previous one ends at it
+    const { dim, bright } = choiceLayers(rows, 4, 3, 6)
+    expect(dim.split('\n')[0]).toBe('○ Option 3')
+    expect(bright.split('\n')[2]).toMatch(/^○ Option 4 +5\/6$/)
+    expect(choiceLayers(rows.slice(0, 2), 0, 0, 6).bright).not.toMatch(/\//)
   })
 })
 
 describe('list details', () => {
   const t = (over: Partial<PinnedThread> = {}) => thread({ title: 'Fix login', project: 'storefront', machineLabel: 'imaimain', status: 'running', ...over })
-  const glance = { step: '$ pnpm test', reply: '## Done\n\nAll **green**.', request: null }
   it('shows only what is chosen, in a fixed order', () => {
-    expect(listDetail(['activity'], t(), glance, true)).toBe('$ pnpm test')
-    expect(listDetail(['machine', 'project', 'activity'], t(), glance, true)).toBe('$ pnpm test · storefront · imaimain')
-    expect(listDetail([], t(), glance, true)).toBe('')
-  })
-  it('shows what a thread is doing only while it is running', () => {
-    expect(listDetail(['activity', 'project'], t({ status: 'completed' }), glance, false)).toBe('storefront')
-    expect(listDetail(['activity'], t(), undefined, false)).toBe('')
-  })
-  it('flattens the latest reply to one plain line', () => {
-    expect(listDetail(['reply'], t(), glance, false)).toBe('Done All green.')
+    expect(listDetail(['machine', 'project'], t(), true)).toBe('storefront · imaimain')
+    expect(listDetail(['project'], t({ project: '' }), true)).toBe('')
+    expect(listDetail([], t(), true)).toBe('')
   })
   it('names the machine only when there are several', () => {
-    expect(listDetail(['machine'], t(), glance, false)).toBe('')
+    expect(listDetail(['machine'], t(), false)).toBe('')
   })
   it('fits the detail beside the title without overflowing', () => {
     const room = 400
     for (const title of ['Hi', 'Fix flaky checkout e2e test', 'x'.repeat(120)]) {
-      const line = titleWithDetail(title, '$ pnpm test:e2e checkout --repeat 50', room)
-      expect(textWidth(line)).toBeLessThanOrEqual(room)
+      expect(textWidth(titleWithDetail(title, '$ pnpm test:e2e checkout --repeat 50', room))).toBeLessThanOrEqual(room)
     }
     expect(titleWithDetail('Fix flaky checkout e2e test', '$ pnpm test', room)).toContain(' · $ pnpm test')
   })
@@ -318,26 +294,5 @@ describe('list details', () => {
   it('lets a long title keep most of the line', () => {
     const line = titleWithDetail('x'.repeat(120), 'detail text here', 400)
     expect(textWidth(line.split(' · ')[0])).toBeGreaterThanOrEqual(400 * 0.5)
-  })
-})
-
-describe('ordering and the other-chats section', () => {
-  const named = (id: string, over: Partial<PinnedThread> = {}) => thread({ id, title: id, status: 'completed', ...over })
-  it('puts threads that need you first, then new replies, then the rest, keeping order within each', () => {
-    const list = [named('a'), named('b'), named('c', { needsInput: true }), named('d'), named('e', { status: 'running' })]
-    const unread = (t: PinnedThread) => t.id === 'b' || t.id === 'e' // a running thread's updates are not "new"
-    expect(attentionFirst(list, unread).map(t => t.id)).toEqual(['c', 'b', 'a', 'd', 'e'])
-  })
-  it('puts a divider before the threads that are not pinned, once they are loaded', () => {
-    const list = ['a', 'b', 'c', 'd'].map(id => named(id))
-    const keys = (loaded: number) => buildRows(list, () => false, NOW, undefined, loaded, 2).map(r => r.key.split(':').pop())
-    expect(keys(10)).toEqual(['new', 'a', 'b', SEP_KEY, 'c', 'd'])
-    expect(keys(2)).toEqual(['new', 'a', 'b']) // not reached yet
-    expect(buildRows(list, () => false, NOW)).toHaveLength(5) // no split given: no divider
-  })
-  it('draws the divider as a label with no mark', () => {
-    const rows = buildRows(['a', 'b'].map(id => named(id)), () => false, NOW, undefined, 10, 1)
-    const { dim } = listLayers(rows, 0, 0, 500)
-    expect(dim.split('\n')[2]).toBe('── Other chats ──')
   })
 })

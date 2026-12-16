@@ -1,7 +1,7 @@
+import { MARK } from '../glance'
 import type { AlertSettings } from '../settings'
 import { isAsking, isBusy } from '../t3/pinned'
 import type { PinnedThread, ThreadStatus } from '../t3/types'
-import { MARK } from './screens'
 
 /** What an alert does when you tap it. */
 export type AlertAction = { thread: { machineId: string; threadId: string } } | 'usage'
@@ -50,7 +50,7 @@ export function threadAlerts(prev: SnapMap | null, next: SnapMap, settings: Aler
       if (settings.failed) alerts.push({ key: `${key}:fail`, text: `${MARK.fail} ${now.title} failed`, action })
     } else if (now.status === 'completed' && isBusy(before.status) && !isAsking(now)) {
       if (now.page ? settings.pageUpdated : settings.finished) {
-        alerts.push({ key: `${key}:done`, text: now.page ? `${MARK.new} ${now.title} updated` : `${MARK.done} ${now.title} finished`, action })
+        alerts.push({ key: `${key}:done`, text: now.page ? `${MARK.new} ${now.title} updated` : `${now.title} finished`, action })
       }
     }
   }

@@ -1,8 +1,9 @@
 {
-  "package_id": "how.raj.t3g2",
+  "package_id": "au.com.gorecki.t3g2",
   "edition": "202601",
-  "name": "t3code",
-  "version": "0.1.29",
+  "name": "T3 Code",
+  "version": "1.0.2",
+  "min_app_version": "2.5.0",
   "min_sdk_version": "0.0.16",
   "entrypoint": "index.html",
   "permissions": [

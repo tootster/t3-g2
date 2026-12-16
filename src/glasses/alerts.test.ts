@@ -17,7 +17,7 @@ describe('thread alerts', () => {
     expect(a.action).toEqual({ thread: { machineId: 'm', threadId: 't1' } })
   })
   it('announces finishing and failing', () => {
-    expect(alertsFor(thread(), thread({ status: 'completed' }))[0].text).toBe('○ Fix login finished')
+    expect(alertsFor(thread(), thread({ status: 'completed' }))[0].text).toBe('Fix login finished')
     expect(alertsFor(thread(), thread({ status: 'failed' }))[0].text).toBe('■ Fix login failed')
   })
   it('says nothing for the first look, a thread seen for the first time, or no change', () => {

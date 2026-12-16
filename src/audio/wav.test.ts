@@ -1,24 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { assertAudible, audioProblem, durationMs, peak, pcm16ToWav } from './wav'
-
-describe('pcm16ToWav', () => {
-  const pcm = new Uint8Array([1, 0, 2, 0, 3, 0, 4, 0])
-  const wav = pcm16ToWav(pcm)
-  const view = new DataView(wav.buffer)
-  it('writes a valid 16 kHz mono PCM header', () => {
-    expect(String.fromCharCode(...wav.slice(0, 4))).toBe('RIFF')
-    expect(String.fromCharCode(...wav.slice(8, 12))).toBe('WAVE')
-    expect(view.getUint32(4, true)).toBe(36 + pcm.length)
-    expect(view.getUint16(20, true)).toBe(1)
-    expect(view.getUint16(22, true)).toBe(1)
-    expect(view.getUint32(24, true)).toBe(16000)
-    expect(view.getUint32(28, true)).toBe(32000)
-    expect(view.getUint32(40, true)).toBe(pcm.length)
-  })
-  it('appends the samples unchanged', () => {
-    expect([...wav.slice(44)]).toEqual([...pcm])
-  })
-})
+import { audioProblem, durationMs, peak } from './wav'
 
 describe('audio metrics', () => {
   it('computes duration from byte length', () => {
@@ -54,17 +35,5 @@ describe('audioProblem', () => {
   it('accepts audible speech of a sensible length', () => {
     expect(audioProblem(tone(600, 4000))).toBeNull()
     expect(audioProblem(tone(5000, 12000))).toBeNull()
-  })
-})
-
-describe('assertAudible', () => {
-  it('refuses a WAV with no samples, however well-formed the header is', () => {
-    expect(() => assertAudible(pcm16ToWav(new Uint8Array(0)))).toThrow(/No audio/)
-  })
-  it('refuses a silent WAV', () => {
-    expect(() => assertAudible(pcm16ToWav(new Uint8Array(64000)))).toThrow(/hear anything/)
-  })
-  it('lets real speech through', () => {
-    expect(() => assertAudible(pcm16ToWav(tone(1000, 6000)))).not.toThrow()
   })
 })

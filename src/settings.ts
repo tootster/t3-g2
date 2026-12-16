@@ -1,5 +1,4 @@
 import { DEFAULT_SEND_DELAY, normalizeSendDelay } from './audio/hold'
-import { DEFAULT_VOICE_PROMPT, OLD_VOICE_PROMPTS } from './config'
 import type { Store } from './t3/session'
 
 export type RuntimeMode = 'approval-required' | 'auto-accept-edits' | 'auto' | 'full-access'
@@ -12,8 +11,7 @@ export interface NewThreadSettings {
   instanceId: string
   model: string
   runtimeMode: RuntimeMode
-  voicePrompt: string
-  /** Seconds to wait before a voice message goes out, during which it can be cancelled. 0 sends at once. */
+  /** Seconds a transcribed voice message is shown before it goes out, during which it can be cancelled. 0 sends at once. */
   sendDelay: number
   /** How much the glasses fit on screen. The font itself has a fixed size. */
   density: Density
@@ -33,6 +31,10 @@ export interface NewThreadSettings {
   dashboardActions: boolean
   /** Show limits that belong to one model (like "Weekly · Fable") on the Usage page, dashboard and in warnings. */
   perModelLimits: boolean
+  /** Saved custom HTTPS server addresses scanned for nearby machines alongside build-time candidates. */
+  customOrigins: string[]
+  /** Optional custom HTTPS address of a self-hosted t3-g2 Dashboard widget/notifications adapter. */
+  widgetServer: string
 }
 
 /** Short alerts across the glasses header. Each is optional. */
@@ -109,7 +111,7 @@ export const PAGES: Array<{ value: BuiltinPage; label: string; hint: string }> =
   { value: 'chats', label: 'Chats', hint: 'Every other open thread, newest first.' },
   { value: 'dashboard', label: 'Dashboard', hint: 'What needs you, what is running, your machines, spend and limits.' },
   { value: 'usage', label: 'Usage', hint: 'Plan limits with reset credits, and token spend by model.' },
-  { value: 'tasks', label: 'Scheduled tasks', hint: 'Your T3 scheduled tasks: run one now, or pause and resume it.' },
+  { value: 'tasks', label: 'Tasks', hint: 'Your T3 scheduled tasks: run one now, or pause and resume it.' },
 ]
 
 /** Enabled pages: built-ins in their fixed order, then thread pages in the order they were added. At least one. */
@@ -133,12 +135,13 @@ function normalizeThreadPages(raw: unknown): ThreadPage[] {
   })
 }
 
-/** What the thread list shows beside each title. Shown in this order, joined with " · ". */
-export type ListField = 'activity' | 'reply' | 'project' | 'machine'
+/**
+ * What the thread list shows beside each title, in this order, joined with " · ". Only facts that do not
+ * change while the list is up: the glasses draw it as a native list, which is not redrawn as threads work.
+ */
+export type ListField = 'project' | 'machine'
 
 export const LIST_FIELDS: Array<{ value: ListField; label: string; hint: string }> = [
-  { value: 'activity', label: 'What it is doing', hint: 'The step a running thread is on, like $ pnpm test or edit auth.ts.' },
-  { value: 'reply', label: 'Latest reply', hint: "The start of the agent's newest message." },
   { value: 'project', label: 'Project', hint: "The thread's project." },
   { value: 'machine', label: 'Machine', hint: 'Which machine it runs on, when you have more than one.' },
 ]
@@ -149,11 +152,10 @@ export function normalizeListFields(raw: unknown): ListField[] {
   return LIST_FIELDS.map(f => f.value).filter(v => raw.includes(v))
 }
 
-/** The time of day in the glasses' header row. */
-export type ClockFormat = 'off' | '12h' | '24h'
+/** The time of day in the glasses' header row: 24-hour, like the Mac, or none. */
+export type ClockFormat = 'off' | '24h'
 
 export const CLOCKS: Array<{ value: ClockFormat; label: string }> = [
-  { value: '12h', label: '12-hour (3:05 PM)' },
   { value: '24h', label: '24-hour (15:05)' },
   { value: 'off', label: 'Hidden' },
 ]
@@ -170,17 +172,44 @@ export const RUNTIME_MODES: Array<{ value: RuntimeMode; label: string }> = [
   { value: 'full-access', label: 'Full access' },
 ]
 
-const DEFAULT_LIST_FIELDS: ListField[] = ['activity', 'machine']
+const DEFAULT_LIST_FIELDS: ListField[] = ['machine']
+
+/** Normalizes one custom HTTPS server origin (no trailing slash or path); empty string if invalid. */
+export function normalizeOrigin(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  const candidate = /^[a-z]+:\/\//i.test(trimmed) ? trimmed : ['https', trimmed].join(':' + '//')
+  try {
+    const url = new URL(candidate)
+    if (url.protocol !== 'https:' || !url.hostname) return ''
+    return url.origin
+  } catch {
+    return ''
+  }
+}
+
+/** Deduplicated list of up to 8 valid custom HTTPS server origins. */
+export function normalizeCustomOrigins(raw: unknown): string[] {
+  const items = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(/[\s,]+/) : []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of items) {
+    const origin = normalizeOrigin(item)
+    if (origin && !seen.has(origin)) { seen.add(origin); out.push(origin) }
+    if (out.length >= 8) break
+  }
+  return out
+}
 
 export const DEFAULT_SETTINGS: NewThreadSettings = {
   projectId: 'scratch',
   instanceId: '',
   model: '',
   runtimeMode: 'full-access',
-  voicePrompt: DEFAULT_VOICE_PROMPT,
   sendDelay: DEFAULT_SEND_DELAY,
   density: 'comfortable',
-  clock: '12h',
+  clock: '24h',
   listFields: DEFAULT_LIST_FIELDS,
   pages: PAGES.map(p => p.value),
   startPage: 'pinned',
@@ -190,12 +219,12 @@ export const DEFAULT_SETTINGS: NewThreadSettings = {
   quickReplies: DEFAULT_QUICK_REPLIES,
   dashboardActions: true,
   perModelLimits: true,
+  customOrigins: [],
+  widgetServer: '',
 }
 
 const KEY = 't3g2.settings'
 const isRuntime = (v: unknown): v is RuntimeMode => RUNTIME_MODES.some(m => m.value === v)
-
-const upgradePrompt = (prompt: string) => (!prompt || OLD_VOICE_PROMPTS.includes(prompt) ? DEFAULT_VOICE_PROMPT : prompt)
 
 export function normalizeSettings(raw: unknown): NewThreadSettings {
   const o = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<keyof NewThreadSettings, unknown>>
@@ -205,7 +234,6 @@ export function normalizeSettings(raw: unknown): NewThreadSettings {
     instanceId: text(o.instanceId, ''),
     model: text(o.model, ''),
     runtimeMode: isRuntime(o.runtimeMode) ? o.runtimeMode : DEFAULT_SETTINGS.runtimeMode,
-    voicePrompt: upgradePrompt(text(o.voicePrompt, '').trim()),
     sendDelay: normalizeSendDelay(o.sendDelay),
     density: o.density === 'compact' ? 'compact' : 'comfortable',
     clock: CLOCKS.some(c => c.value === o.clock) ? (o.clock as ClockFormat) : DEFAULT_SETTINGS.clock,
@@ -217,6 +245,8 @@ export function normalizeSettings(raw: unknown): NewThreadSettings {
     quickReplies: normalizeQuickReplies(o.quickReplies),
     dashboardActions: typeof o.dashboardActions === 'boolean' ? o.dashboardActions : true,
     perModelLimits: typeof o.perModelLimits === 'boolean' ? o.perModelLimits : true,
+    customOrigins: normalizeCustomOrigins(o.customOrigins),
+    widgetServer: normalizeOrigin(o.widgetServer),
   }
 }
 
@@ -245,7 +275,7 @@ export const pagePrompt = (updates: PageUpdates) =>
   'screen: 8 lines of about 50 characters. So every reply you write is the complete page: plain text, one ' +
   'short item per line, no markdown, tables, code blocks or html_render. When I ask for a change, reply with ' +
   'the whole updated page. ' + UPDATE_RULE[updates] + ' ' +
-  'When a small chart helps, add one inline <svg> after the text: viewBox 0 0 288 120 or smaller, light strokes ' +
+  'When a small chart helps, add one inline <svg> after the text: viewBox 0 0 200 100 or smaller, light strokes ' +
   '(white) on a transparent background, no text smaller than 14px, no scripts or external files. What I want on the page:'
 
 export async function loadSettings(store: Store): Promise<NewThreadSettings> {
@@ -254,16 +284,3 @@ export async function loadSettings(store: Store): Promise<NewThreadSettings> {
 }
 
 export const saveSettings = (store: Store, settings: NewThreadSettings) => store.set(KEY, JSON.stringify(settings))
-
-/** How much of an agent's reply fits the glasses thread view at each density (about 50 characters a line). */
-export const REPLY_FIT: Record<Density, { lines: number; chars: number }> = {
-  comfortable: { lines: 6, chars: 300 },
-  compact: { lines: 8, chars: 400 },
-}
-
-/** The text sent with a voice message: the user's instructions plus how much reply the screen can show. */
-export function voiceText(settings: Pick<NewThreadSettings, 'voicePrompt' | 'density'>): string {
-  const fit = REPLY_FIT[settings.density]
-  return `${settings.voicePrompt}\n\nI read your reply on small glasses that fit about ${fit.lines} lines of 50 characters ` +
-    `(roughly ${fit.chars} characters). Keep it that short if you can: answer first, plain text, no tables or code blocks.`
-}

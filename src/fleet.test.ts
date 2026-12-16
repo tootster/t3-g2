@@ -4,7 +4,7 @@ import type { Store } from './t3/session'
 
 const memory = (): Store => {
   const data = new Map<string, string>()
-  return { get: async k => data.get(k) ?? null, set: async (k, v) => void data.set(k, v), remove: async k => void data.delete(k) }
+  return { get: async k => data.get(k) ?? null, set: async (k, v) => Boolean(data.set(k, v)), remove: async k => void data.delete(k) }
 }
 const net = { fetch: () => { throw new Error('no network') }, WebSocket: class {}, inEven: false } as never
 

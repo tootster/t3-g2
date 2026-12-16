@@ -1,8 +1,17 @@
 # T3 Code G2
 
-Your pinned [T3 Code](https://github.com/pingdotgg/t3code) threads on Even Realities G2 glasses: what each agent is doing right now, its replies as they stream in, and push-to-talk voice messages that steer it. Start new threads by voice too.
+Your [T3 Code](https://github.com/pingdotgg/t3code) agents on **Even Realities G2** glasses — live streaming threads, native 60 Hz News-style smooth scrolling, circular AI Usage Meters, inline dithered photos, full-screen monospace code & diff cards, push-to-talk voice replies, a Dashboard widget with glasses notifications, and optional **ContextOS** interruption gating.
 
-It runs as an Even Hub app on your phone and talks straight to your own T3 server, paired the same way as T3's mobile app. No bridge, no cloud service, no transcription service: the agent transcribes your audio on your machine.
+> Enhanced fork of [xrehpicx/t3-g2](https://github.com/xrehpicx/t3-g2) (MIT). Runs directly as an Even Hub app on your phone and talks straight to your own T3 Code server — no third-party bridge, no cloud relay, and voice transcription runs on your own machine via T3's built-in voice model.
+
+## Highlights
+
+- **Even-OS UX & 60 Hz native scrolling** — lists and threads use the G2 firmware's native `isEventCapture` smooth scrolling, rounded cards, full-width pill rows, and [`@evenrealities/pretext`](https://www.npmjs.com/package/@evenrealities/pretext) exact firmware glyph widths & filtering.
+- **Circular AI Usage Meters & 7-day spend chart** — concentric circular gauges for Claude, Codex, and Gemini rate limits alongside a 7-day daily spend bar graph on the glasses Usage screen, matching SVG rings on the phone Threads tab, and compact meters on the Dashboard widget.
+- **T3 Chat formatting parity on G2** — headings, bullets, `★ Insight` callouts, `<details>` blocks, LaTeX→Unicode math, PR badges, optical tables, **inline Atkinson-dithered photos**, and full-screen `544×208` **SF Mono code & diff cards** you can step through with `[CODE]` / `[DIFF]` / `[IMG]` inspection.
+- **Live streaming tail-follow & thread controls** — opening an active thread sticks cleanly to the latest output with smooth typewriter ticks and reasoning preview, model & Plan/PR badges in the header, and quick actions (`Stop agent` / `Force stop`, `Implement plan`, `Switch to Plan`, `Mark done`).
+- **Push-to-talk voice & hands-free mode** — hold the touchpad to speak, transcribe locally on your T3 server, cancel during the countdown, or switch to hands-free recording from the menu.
+- **Dashboard widget, glasses notifications & ContextOS integration** — optional lightweight adapter (`server/`) serves Even App 2.5.0 Dashboard widgets and glasses notifications, exposes a localhost-only summary (`GET /g2/summary`) for companion apps like **ContextOS**, and checks ContextOS's interruptibility policy (`GET /api/policy/interrupt`) before buzzing your glasses so agents never interrupt meetings or driving.
 
 | Pinned threads | A thread, live | Answering a question |
 |---|---|---|
@@ -12,109 +21,126 @@ It runs as an Even Hub app on your phone and talks straight to your own T3 serve
 | **A page made by a thread, with a chart** | **Scheduled tasks** | |
 | ![A thread page](assets/screenshots/page.png) | ![Tasks](assets/screenshots/tasks.png) | |
 
-## On the glasses
+## Quick start (Even Hub Marketplace + Tailscale)
 
-The glasses have pages. Tap, then hold, to open the menu and switch; double tap goes back to the page they open on. Dots at the top right show which page you are on. Choose which pages to show, and which one to open on, on the phone.
-
-- **Pinned**: your pinned threads (see List below).
-- **Chats**: every other open thread, newest first.
-- **Dashboard**: what needs you (tap to open it), what is running and what each is doing, each machine's CPU and memory, today's spend, the busiest usage limit and the next scheduled run.
-- **Usage**: every provider's limits, pooled across all its accounts. With a usage-limit source (a proxy holding several Claude and Codex subscriptions) it shows, per provider, how many accounts are free, which account frees up first, and what is left in each window (session, weekly, per model) as a meter. Tap a provider to list its accounts with each window's use and time to reset: free ones first, then blocked ones by when they come back. Tap an account that has a reset credit, then tap again, to spend it. Below that: spend and tokens for today and the last 7 days, and the most expensive models. Accounts reported by several machines are counted once.
-- **Scheduled tasks**: your T3 scheduled tasks and when each runs next; tap twice to run one now; pause or resume it from the menu.
-- **Your own pages**: a page is a thread whose latest reply is the page. Say what you want ("my open PRs and CI") with **New page by voice** in the menu, or on the phone, and a thread builds it and keeps it current: on a timer, when something happens (a webhook it sets up), or only when you ask (**Update this page** in the menu). Hold to talk on the page to change it. If the reply includes a small inline `<svg>` (light strokes on a transparent background), the glasses draw it as a picture beside the text.
-- **Alerts**: a short message replaces the top row for a few seconds when a thread needs you, finishes or fails, when a page of yours is rewritten, or when a usage pool passes the percentage you set. While it shows, the menu (tap, then hold) has an item to open the thread (or the Usage page). A header note appears once today's spend reaches your daily budget. All of it is optional.
-- **Answer from the dashboard**: the dashboard's "needs you" lines say what each thread is waiting on. Tap an approval twice to allow it, or pick Allow or Deny in the menu. A question opens its thread.
-- **Quick replies**: in a thread, tap then hold opens the menu with canned replies ("Continue", "Ship it", …) that you set on the phone; one pick sends it.
-
-- **List**: your pinned threads (not settled or snoozed), ten at a time, loading the next ten as you reach the end, each with a status mark (threads waiting on you first, then ones with a new reply), and a right-hand column: `▶ 3:12` running with its timer, `★` waiting for you, `●` new reply, `○` done, `■` failed. `+ New thread` is always first.
-- **Thread**: the latest messages, newest at the bottom, with a live line under them showing what the agent is doing (`▅ $ pnpm test`, `▃ edit auth.ts`, `▇ thinking`).
-- **Scrolling** follows new output. Swipe up to read back; it stops following and shows `▼ 3 new · tap for latest`. Tap, or swipe back to the bottom, to resume.
-- **Questions and approvals**: when an agent asks something, the live line says `★ a question for you · tap to answer`. Tap to answer one question at a time: swipe to an option, tap to pick (or tick, for multi-select), or hold to say your answer. Approvals (run a command, change files) work the same way with the agent's own options.
-- **Messages from other agents** show as a single line: `▷ sending thread: message`.
-- **Voice**: hold the touchpad, speak, release to send. The message steers the running turn if there is one. Empty, too-short or silent recordings are never sent. After you release there is a short wait (3 seconds by default, set on the phone, or none): the bottom line counts down, a swipe sends straight away, and **Cancel voice send** in the menu cancels it. Tap, then hold, opens the glasses menu: **Record hands-free** keeps recording after you let go (tap sends, double tap pauses). A double tap mid-recording (for example to dismiss a notification) pauses it: hold to continue, tap to send, swipe to discard.
-
-| Gesture | List | Thread | Dashboard | Usage | Tasks | Your pages |
-|---|---|---|---|---|---|---|
-| Swipe | move | scroll history | pick a "needs you" line | pick a provider or account | pick a task | scroll |
-| Tap | open | answer a question, or jump to latest | twice: allow; a question opens | open a provider; twice on an account: use a reset credit | twice: run now | |
-| Hold, release | jump to top | record, send | | | | record a change, send |
-| Tap, then hold (menu) | pages, new page | hands-free, cancel send, quick replies | allow, deny, pages | pages, refresh, back | pause or resume, pages | update now, hands-free, pages |
-| Double tap | first page, then exit | back | first page | back to overview, then first page | first page | first page |
-
-## On the phone
-
-The app's page in the Even Realities app holds everything the glasses don't, in six tabs so each setting is easy to find:
-
-| Threads | Pages | Display | Alerts | Voice | Machines |
-|---|---|---|---|---|---|
-| Pinned and other chats; tap one to open it on the glasses | Turn pages on or off, pick the page to open on, make pages from a description, set how each updates | Density, the clock, what the list shows beside each title, and whether per-model limits (like Fable) show on Usage | What to be alerted about, the limit warning level, the daily budget | Time to cancel a voice message, quick replies, voice instructions, defaults for new threads | Paired machines, connection test, pairing |
-
-| Pages | Alerts | Voice |
-|---|---|---|
-| ![Pages tab](assets/screenshots/phone-pages.png) | ![Alerts tab](assets/screenshots/phone-alerts.png) | ![Voice tab](assets/screenshots/phone-voice.png) |
-
-**Try it without a server:** tap on the glasses' first screen, or "Try the demo" on the phone.
-
-## Setup
-
-1. Run T3 Code with an HTTPS address your phone can reach. With [Tailscale](https://tailscale.com) on both devices:
+1. Expose your T3 Code server over HTTPS via [Tailscale Serve](https://tailscale.com/kb/1312/serve):
    ```sh
-   t3 serve --tailscale-serve     # or, for a running server: t3 pair --tailscale
+   tailscale serve --bg 3773
    ```
-   Live updates need a secure WebSocket, so use the `https://<machine>.<tailnet>.ts.net` address rather than a `100.x` IP.
-2. Make a pairing code on that machine:
+   Use the resulting `https://<machine>.<tailnet>.ts.net` address (live streaming requires HTTPS/WSS).
+2. Generate a pairing code on the machine running T3 Code:
    ```sh
    t3 auth pairing create --scope orchestration:read --scope orchestration:operate --scope diagnostics:read --scope providers:manage
    ```
-   Leave out `orchestration:operate` for a watch-only pairing (no sending, answering, task control). `diagnostics:read` adds spend and tokens to the Usage page; `providers:manage` lets you spend reset credits from the glasses. Both are optional.
-3. Open T3 Code G2 in the Even Realities app, enter the address and code. Pair more machines the same way; their pinned threads are merged.
+   Leave out `orchestration:operate` for a read-only pairing. `diagnostics:read` adds spend and tokens to Usage; `providers:manage` lets you spend reset credits from the glasses.
+3. Open **T3 Code** in the Even Realities app (**Machines** tab), enter your server address and pairing code, and tap **Connect**. Pair multiple machines to merge their pinned threads.
 
-Voice messages are transcribed by the agent on the machine running the thread, so that machine needs speech-to-text, for example [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (`brew install whisper-cpp`) with a model in `~/.cache/whisper-models`. The instructions sent with each voice message can be edited on the phone; a note on how many lines of reply fit the screen (fewer when comfortable, more when compact) is added automatically.
+Voice uses T3's built-in transcription on the machine hosting the thread — enable a speech model in T3's voice settings first.
+
+**Try without a server:** tap **Try the demo** in the Machines tab (or tap the glasses' first screen).
+
+## Custom server address, Dashboard widget & notifications
+
+Even Hub Marketplace builds whitelist `https://*.ts.net` and `wss://*.ts.net` to satisfy Even Hub store security review, and Even Hub requires Dashboard widget endpoints to be static HTTPS URLs baked at pack time.
+
+If you run T3 behind your **own custom domain** (e.g. `https://t3.example.com`) and/or want the **Dashboard widget + glasses notifications**:
+
+1. **Configure `.env.personal.local`** (git-ignored):
+   ```sh
+   cp .env.example .env.personal.local
+   ```
+   Set `VITE_T3_SERVER` (your primary HTTPS server), `VITE_T3_CANDIDATES` (comma-separated HTTPS origins to whitelist & auto-discover), and optionally `EVENHUB_PACKAGE_ID` / `ALLOWED_PEERS`.
+2. **Route `/g2/*` on your reverse proxy** to port `8796` on the machine running T3 (and keep everything else pointed at T3 on `3773`).
+   - By default, the adapter only accepts loopback (`127.0.0.1`, `::1`). Set `ALLOWED_PEERS=<proxy-ip>` in `.env.personal.local` (or env) to allow your reverse proxy.
+3. **Install the adapter on macOS** (Node 22+):
+   ```sh
+   sh scripts/install-adapter-mac.sh
+   ```
+   Builds `server/main.ts`, installs a LaunchAgent (`com.t3g2.adapter` by default), and verifies `GET /g2/health`. Log: `~/Library/Logs/t3-g2-adapter.log`. Undo with `sh scripts/uninstall-adapter-mac.sh`.
+4. **Pack your custom `.ehpk`:**
+   ```sh
+   npm run pack:custom
+   ```
+   This whitelists your custom origins in `build/app.json`, generates `dist/widget/manifest.json` pointing at your server, runs `scripts/check-urls.mjs`, and outputs `t3-g2.ehpk` for your Even Hub private/beta build.
+5. **Link & enable:**
+   - Open T3 Code once on the phone/glasses (you can also set or relink a custom widget adapter URL in **Machines → Custom servers & integrations**).
+   - In the Even app, go to **Dashboard → Add widget → T3 Code**.
+   - For alerts, enable **Settings → General → Notifications → Glasses → Sources → Plugins → T3 Code**.
+
+## ContextOS integration
+
+T3 Code G2 works completely standalone, and automatically cooperates with **ContextOS** (or any compatible local companion service on the same machine) when both run locally:
+
+- **Shared live summary (read-only, localhost-only):**
+  `GET http://127.0.0.1:8796/g2/summary` returns `{ ask, run, fresh, failed, line, needs: [{ title, wants }], usage, asOf }`. Only `127.0.0.1` and `::1` may call it — requests via a reverse proxy always receive `403`. ContextOS uses this to show `"T3: ★ 2 need you"` in its ambient Dashboard card and feed active coding sessions into its focus model.
+- **Interruptibility gating (zero double-pings):**
+  Before sending a glasses notification, the adapter queries `INTERRUPT_POLICY_URL` (default `http://127.0.0.1:8787/api/policy/interrupt?category=agent_alert&urgency=high|normal`, with a **150 ms fail-open timeout**):
+  - `urgency=high` for questions, approvals, and failures.
+  - `urgency=normal` for routine finished runs.
+  - If the policy replies `{"allow": false, "deferSec": n}`, that alert is held for `n` seconds (clamped to 1–30 minutes) without blocking higher-urgency alerts. If ContextOS isn't running, alerts proceed immediately. Set `INTERRUPT_POLICY_URL=` (empty) to disable.
+
+## On the glasses
+
+Tap, then hold, opens the glasses menu to switch pages; double tap returns to your start page (and exits from the root page).
+
+- **Pinned / Chats**: native smooth-scrolling lists sorted by urgency (`★` needs you, `▶` running, `●` new reply, `■` failed).
+- **Thread**: smooth News-style article reader starting at the latest reply, with live tail-follow while generating, model/Plan/PR badges, inline dithered photos, and full-screen `SF Mono` code/diff cards. Hold to record a voice reply; tap-then-hold for quick replies and thread controls (`Stop agent`, `Implement plan`, `Switch to Plan`, `Mark done`).
+- **Dashboard**: compact hero summary, what needs you (tap twice to approve, or open questions), running agents, host CPU/memory, today's spend, and jump to Usage.
+- **Usage**: concentric circular AI Usage Meter rings + 7-day daily spend bar graph, provider drill-down with per-account limits and reset credits, and top models.
+- **Tasks**: T3 scheduled tasks — tap twice to run now, or pause/resume from the menu.
+- **Your own pages**: threads whose latest reply renders as a custom glasses page (with optional inline `<svg>` charts).
+
+| Gesture | List | Thread | Dashboard | Usage | Tasks | Your pages |
+|---|---|---|---|---|---|---|
+| Swipe | scroll list | smooth scroll / read back | pick a "needs you" line | pick a provider or account | pick a task | scroll; past end: next part |
+| Tap | open | answer question / inspect `[CODE]` `[DIFF]` `[IMG]` | twice: allow; question opens | open provider; twice: reset credit | twice: run now | back to top |
+| Hold, release | jump to top | record & send voice | | | | record a change & send |
+| Tap, then hold | new page, switch pages | hands-free, quick replies, stop/plan/done | allow, deny, refresh, pages | refresh, pages | pause/resume, refresh, pages | hands-free, update, pages |
+| Double tap | start page, then exit | back | start page | back to overview, then start page | start page | start page |
+
+## On the phone
+
+Four clean Even-native tabs:
+
+- **Threads** — circular AI Usage rings + today's spend, active/waiting threads, and 1-tap open on glasses.
+- **Glasses** — enabled pages, start page, custom thread pages, display density & clock, alerts, limit warnings, and daily spend budget.
+- **Voice** — cancel countdown, quick replies, and defaults for new threads.
+- **Machines** — paired machines, connection diagnostics, nearby discovery, pairing form, and **Custom servers & integrations** (custom server addresses & widget adapter URL).
 
 ## Develop
 
 ```sh
 npm install
-npm run dev            # http://localhost:5173
+npm run dev            # http://localhost:5173 (loads .env.personal.local if present)
 npm run simulate       # Even Hub simulator (separate terminal)
+npm run typecheck
 npm test
-npm run pack           # t3-g2.ehpk with the public manifest
+npm run pack           # public Marketplace t3-g2.ehpk (Tailscale *.ts.net whitelist)
+npm run pack:custom    # custom domain + Dashboard widget build from .env.personal.local
 ```
 
 Open the simulator at `http://localhost:5173/#demo` for sample data, or `#server=<https origin>&token=<pairing code>` to pair in one step.
-
-**Your own machines.** The Even app only lets the app reach origins listed in `app.json`'s network whitelist (exact origins). The committed manifest allows `https://*.ts.net`. To add your own addresses, and have the phone page offer them as "found nearby", list them in `.env.personal.local` (git-ignored):
-
-```sh
-VITE_T3_CANDIDATES=https://my-mac.my-tailnet.ts.net,https://my-server.my-tailnet.ts.net
-```
-
-and build with `npm run pack:personal`.
 
 ### Layout
 
 ```
 src/
   main.ts              boot: SDK bridge, storage, phone page, glasses
-  fleet.ts             every paired machine, merged pinned list, settings
-  t3/                  T3 Code client: pairing, HTTP, WebSocket RPC + streams, voice send, demo machine
-  glasses/             glasses UI: screens, measured font metrics, scrolling, controller
-  phone/               phone page (React + even-toolkit)
-  audio/               push-to-talk recorder (pause/resume) and WAV encoding
-tools/calibrate.html   measures the firmware font's glyph widths in the simulator
+  fleet.ts             paired machines, merged threads, widget link, settings
+  t3/                  T3 Code client: pairing, HTTP + transcription, WebSocket RPC, usage limits, demo
+  glasses/             glasses UI: pretext metrics, optical graphics/rings, rich code/diff/photo renderer, smooth scroll, controller
+  phone/               phone companion UI (React + even-toolkit)
+  audio/               push-to-talk recorder, silence check, send countdown
+  widget/              Dashboard widget manifest and bearer-to-widget-key linking
+server/                Dashboard widget + glasses notifications adapter & ContextOS policy gate
+public/widget/         Even App 2.5.0 widget layout
+scripts/               Even Hub packager, store URL checker, macOS LaunchAgent installer
 ```
-
-### How it talks to T3
-
-- `POST /oauth/token` exchanges the one-time pairing code for a bearer session.
-- `orchestration.subscribeShell` (thread list) and `orchestration.subscribeThread` (messages and activity) stream over WebSocket; it falls back to polling if sockets are blocked.
-- Dashboard, usage and tasks: `server.refreshProviders` (a machine's own provider limits), the `subscribeServerConfig` stream with `usageLimitSources` (accounts behind a limit source such as a proxy), `server.getUsageSummary` (spend and tokens), `server.getHostResources`, `scheduledTasks.list` / `runNow` / `setEnabled`, and `provider.consumeResetCredit` to reset a limit (for a source account, with the account and credit ids).
-- Voice: `attachments.createUploadUrl`, upload the WAV, then `message.dispatch` with `deliveryIntent: steer`, or `orchestration.launchThread` for new threads.
 
 ## Privacy
 
-See [PRIVACY.md](PRIVACY.md). In short: the app only talks to servers you pair, and audio only goes to your own machine.
+See [PRIVACY.md](PRIVACY.md). The app connects only to T3 servers you explicitly pair; voice audio is transcribed only by your own T3 server.
 
-## License
+## License & Attribution
 
-MIT. Not affiliated with Even Realities or T3 Tools. "T3 Code" is the name of their product; this is an independent client for it.
+MIT License — original project Copyright (c) 2026 Raj Sharma ([xrehpicx/t3-g2](https://github.com/xrehpicx/t3-g2)). Not affiliated with Even Realities or T3 Tools.

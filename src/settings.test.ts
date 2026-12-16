@@ -1,21 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { OLD_VOICE_PROMPTS } from './config'
-import { DEFAULT_SETTINGS, loadSettings, normalizeSettings, saveSettings, voiceText } from './settings'
+import { DEFAULT_SETTINGS, loadSettings, normalizeSettings, saveSettings } from './settings'
 import type { Store } from './t3/session'
 
 const memory = (): Store => {
   const data = new Map<string, string>()
-  return { get: async k => data.get(k) ?? null, set: async (k, v) => void data.set(k, v), remove: async k => void data.delete(k) }
+  return { get: async k => data.get(k) ?? null, set: async (k, v) => Boolean(data.set(k, v)), remove: async k => void data.delete(k) }
 }
-
-describe('voiceText', () => {
-  it('adds how much reply fits, more when compact', () => {
-    const a = voiceText({ voicePrompt: 'Hi.', density: 'comfortable' })
-    const b = voiceText({ voicePrompt: 'Hi.', density: 'compact' })
-    expect(a).toMatch(/^Hi\.\n\n.*6 lines of 50 characters \(roughly 300/)
-    expect(b).toMatch(/8 lines of 50 characters \(roughly 400/)
-  })
-})
 
 describe('settings', () => {
   it('falls back to defaults for missing or junk input', () => {
@@ -23,10 +13,10 @@ describe('settings', () => {
     expect(normalizeSettings('nope')).toEqual(DEFAULT_SETTINGS)
     expect(normalizeSettings({ runtimeMode: 'yolo', projectId: '' })).toEqual(DEFAULT_SETTINGS)
   })
-  it('keeps valid values and trims an empty voice prompt back to the default', () => {
-    const s = normalizeSettings({ projectId: 'p1', instanceId: 'codex', model: 'm', runtimeMode: 'auto', voicePrompt: '   ' })
+  it('keeps valid values and drops the old voice prompt', () => {
+    const s = normalizeSettings({ projectId: 'p1', instanceId: 'codex', model: 'm', runtimeMode: 'auto', voicePrompt: 'Transcribe it.' })
     expect(s).toMatchObject({ projectId: 'p1', instanceId: 'codex', model: 'm', runtimeMode: 'auto' })
-    expect(s.voicePrompt).toBe(DEFAULT_SETTINGS.voicePrompt)
+    expect(s).not.toHaveProperty('voicePrompt')
   })
   it('keeps a valid send delay (including off) and resets anything else to the default', () => {
     expect(normalizeSettings({ sendDelay: 0 }).sendDelay).toBe(0)
@@ -35,10 +25,10 @@ describe('settings', () => {
     expect(normalizeSettings({}).sendDelay).toBe(3)
   })
   it('keeps chosen list fields in display order, drops junk, and allows none', () => {
-    expect(normalizeSettings({}).listFields).toEqual(['activity', 'machine'])
-    expect(normalizeSettings({ listFields: ['machine', 'reply', 'nope', 'reply'] }).listFields).toEqual(['reply', 'machine'])
+    expect(normalizeSettings({}).listFields).toEqual(['machine'])
+    expect(normalizeSettings({ listFields: ['machine', 'reply', 'nope', 'project', 'project'] }).listFields).toEqual(['project', 'machine'])
     expect(normalizeSettings({ listFields: [] }).listFields).toEqual([])
-    expect(normalizeSettings({ listFields: 'activity' }).listFields).toEqual(['activity', 'machine'])
+    expect(normalizeSettings({ listFields: 'project' }).listFields).toEqual(['machine'])
   })
   it('enables every built-in page by default and opens on Pinned', () => {
     expect(normalizeSettings({}).pages).toEqual(['pinned', 'chats', 'dashboard', 'usage', 'tasks'])
@@ -62,14 +52,24 @@ describe('settings', () => {
     expect(normalizeSettings({ perModelLimits: false }).perModelLimits).toBe(false)
     expect(normalizeSettings({ perModelLimits: 'no' }).perModelLimits).toBe(true)
   })
+  it('shows a 24-hour clock unless hidden, also for settings saved with the old 12-hour one', () => {
+    expect(normalizeSettings({}).clock).toBe('24h')
+    expect(normalizeSettings({ clock: '12h' }).clock).toBe('24h')
+    expect(normalizeSettings({ clock: 'off' }).clock).toBe('off')
+  })
   it('defaults to comfortable density and keeps compact', () => {
     expect(normalizeSettings({}).density).toBe('comfortable')
     expect(normalizeSettings({ density: 'compact' }).density).toBe('compact')
     expect(normalizeSettings({ density: 'huge' }).density).toBe('comfortable')
   })
-  it('upgrades a saved copy of an old default prompt, but keeps custom prompts', () => {
-    expect(normalizeSettings({ voicePrompt: OLD_VOICE_PROMPTS[0] }).voicePrompt).toBe(DEFAULT_SETTINGS.voicePrompt)
-    expect(normalizeSettings({ voicePrompt: 'mine' }).voicePrompt).toBe('mine')
+  it('normalizes custom server origins and optional widget adapter address', () => {
+    const s = normalizeSettings({
+      customOrigins: ['t3.example.com/foo', 'https://mac.tail.ts.net/', 'http://insecure.local', 'https://t3.example.com'],
+      widgetServer: 'https://adapter.example.com/g2/',
+    })
+    expect(s.customOrigins).toEqual(['https://t3.example.com', 'https://mac.tail.ts.net'])
+    expect(s.widgetServer).toBe('https://adapter.example.com')
+    expect(normalizeSettings({ widgetServer: 'http://plain.local' }).widgetServer).toBe('')
   })
   it('round-trips through the store and survives corrupt storage', async () => {
     const store = memory()

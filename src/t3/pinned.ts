@@ -1,4 +1,4 @@
-import type { PinnedThread, ShellSnapshot, ThreadShell, ThreadStatus } from './types'
+import type { ModelSelection, PinnedThread, ShellSnapshot, ThreadShell, ThreadStatus } from './types'
 
 const BUSY = new Set(['preparing', 'queued', 'starting', 'running', 'waiting'])
 
@@ -48,7 +48,56 @@ export function pinnedThreads(snapshot: ShellSnapshot, machine = { id: '', label
     .map(t => toPinned(t, projects, machine))
 }
 
+/** Turns a raw T3 `modelSelection` into a sleek display label (`Opus 5.5`) and optional effort (`high`). */
+export function formatModelInfo(sel?: ModelSelection | null): { modelLabel?: string; modelEffort?: string } {
+  const raw = sel?.model?.trim()
+  if (!raw) return {}
+  let label = raw
+    .replace(/^models\//i, '')
+    .replace(/^anthropic\//i, '')
+    .replace(/^openai\//i, '')
+    .replace(/^google\//i, '')
+    .replace(/^claude-/i, '')
+    .replace(/-\d{8}$/, '') // strip dated snapshot suffix like -20251001
+  // Friendly capitalization and decimal versions ("opus-5-5" -> "Opus 5.5", "gpt-5.3-codex" -> "GPT-5.3 Codex").
+  const claudeMatch = /^(opus|sonnet|haiku)-(\d+)(?:-(\d+))?(?:-(.+))?$/i.exec(label)
+  if (claudeMatch) {
+    const fam = claudeMatch[1][0].toUpperCase() + claudeMatch[1].slice(1).toLowerCase()
+    const ver = claudeMatch[3] ? `${claudeMatch[2]}.${claudeMatch[3]}` : claudeMatch[2]
+    const extra = claudeMatch[4] ? ` ${claudeMatch[4]}` : ''
+    label = `${fam} ${ver}${extra}`
+  } else if (/^gpt-/i.test(label)) {
+    label = label.replace(/^gpt-/i, 'GPT-').replace(/-codex$/i, ' Codex').replace(/-mini$/i, ' Mini')
+  } else if (/^gemini-/i.test(label)) {
+    label = label
+      .replace(/^gemini-/i, 'Gemini ')
+      .replace(/-/g, ' ')
+      .replace(/\b([a-z])/g, (_, c: string) => c.toUpperCase())
+  } else {
+    label = label.replace(/-/g, ' ')
+  }
+  const effortOpt = sel?.options?.find(o => /effort|reasoning/i.test(o.id) && typeof o.value === 'string' && o.value)
+  const effort = effortOpt ? String(effortOpt.value).trim() : undefined
+  return {
+    modelLabel: label.trim(),
+    ...(effort && effort !== 'default' && effort !== 'medium' ? { modelEffort: effort } : {}),
+  }
+}
+
+function formatPrBadge(prs?: ThreadShell['pullRequests']): string | undefined {
+  const pr = prs?.find(p => p.snapshot?.state !== 'merged' && p.snapshot?.state !== 'closed') ?? prs?.[0]
+  if (!pr?.number) return undefined
+  const checks = pr.snapshot?.checksState
+  const mark = checks === 'success' || checks === 'passed' ? ' √'
+    : checks === 'failure' || checks === 'failed' ? ' ×'
+    : checks === 'pending' || checks === 'running' ? ' …'
+    : ''
+  return `#${pr.number}${mark}`
+}
+
 export function toPinned(t: ThreadShell, projects: Map<string, string>, machine: { id: string; label: string }): PinnedThread {
+  const model = formatModelInfo(t.modelSelection)
+  const prBadge = formatPrBadge(t.pullRequests)
   return {
       machineId: machine.id,
       machineLabel: machine.label,
@@ -59,6 +108,10 @@ export function toPinned(t: ThreadShell, projects: Map<string, string>, machine:
       needsInput: t.pendingRuntimeRequest !== null,
       updatedAt: t.updatedAt,
       runStartedAt: isBusy(effectiveStatus(t)) ? t.activityRunStartedAt ?? null : null,
+      ...model,
+      ...(t.interactionMode && t.interactionMode !== 'default' ? { interactionMode: t.interactionMode } : {}),
+      ...(t.branch ? { branch: t.branch } : {}),
+      ...(prBadge ? { prBadge } : {}),
   }
 }
 

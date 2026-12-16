@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { askingFirst, pinnedThreads } from './pinned'
+import { askingFirst, formatModelInfo, pinnedThreads } from './pinned'
 import type { ShellSnapshot, ThreadShell } from './types'
 
 const t = (id: string, over: Partial<ThreadShell> = {}): ThreadShell => ({
@@ -27,7 +27,7 @@ describe('pinnedThreads', () => {
     expect(out.map(x => x.id)).toEqual(['k1', 'k2', 'new', 'old'])
   })
   it('resolves project names and input requests', () => {
-    const [one] = pinnedThreads(snap([t('a', { pendingRuntimeRequest: { kind: 'approval' } })]))
+    const [one] = pinnedThreads(snap([t('a', { pendingRuntimeRequest: { id: 'r1', kind: 'command', createdAt: '2026-01-01T00:00:00Z' } })]))
     expect(one).toMatchObject({ project: 'App', needsInput: true })
   })
 })
@@ -64,5 +64,17 @@ describe('askingFirst', () => {
     const list = [th('a'), th('b')]
     expect(askingFirst(list).map(x => x.id)).toEqual(['a', 'b'])
     expect(askingFirst([])).toEqual([])
+  })
+})
+
+describe('formatModelInfo', () => {
+  it('formats Claude, Codex, and Gemini model selections into clean display labels', () => {
+    expect(formatModelInfo({ instanceId: 'claudeAgent', model: 'claude-opus-5-5', options: [{ id: 'effort', value: 'ultracode' }] }))
+      .toEqual({ modelLabel: 'Opus 5.5', modelEffort: 'ultracode' })
+    expect(formatModelInfo({ instanceId: 'codex', model: 'gpt-5.3-codex', options: [{ id: 'effort', value: 'high' }] }))
+      .toEqual({ modelLabel: 'GPT-5.3 Codex', modelEffort: 'high' })
+    expect(formatModelInfo({ instanceId: 'antigravity', model: 'gemini-4-neon' }))
+      .toEqual({ modelLabel: 'Gemini 4 Neon' })
+    expect(formatModelInfo(null)).toEqual({})
   })
 })

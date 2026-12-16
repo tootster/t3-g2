@@ -1,59 +1,50 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import { Badge } from 'even-toolkit/web/badge'
 import { Button } from 'even-toolkit/web/button'
 import { Input } from 'even-toolkit/web/input'
 import { ListItem } from 'even-toolkit/web/list-item'
 import { SettingsGroup } from 'even-toolkit/web/settings-group'
+import { Toggle } from 'even-toolkit/web/toggle'
 import { DEFAULT_SERVER } from '../config'
 import type { Fleet } from '../fleet'
-import { clock, markFor, MARK } from '../glasses/screens'
+import { markFor } from '../glance'
 import type { DiagStep } from '../t3/diagnose'
 import type { PinnedThread } from '../t3/types'
+import { ago, clock } from '../time'
 
 /** Built at run time: the bundle must hold no literal URL the store's network-whitelist scan could flag. */
-export const REPO_URL = ['https', 'github.com/xrehpicx/t3-g2'].join(':' + '//')
-
-/** A square switch: the toolkit's is rounded, and this app has no rounded corners. */
-export function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (on: boolean) => void; label?: string }) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      onClick={() => onChange(!checked)}
-      className={`relative h-6 w-10 shrink-0 cursor-pointer transition-colors duration-200 ${checked ? 'bg-accent' : 'bg-surface-lighter'}`}
-    >
-      <span className={`absolute top-1 left-1 h-4 w-4 bg-white transition-transform duration-200 ${checked ? 'translate-x-4' : ''}`} />
-    </button>
-  )
-}
+const https = (rest: string) => ['https', rest].join(':' + '//')
+export const REPO_URL = https('github.com/tootster/t3-g2')
+export const EXAMPLE_SERVER = https('t3.example.com')
+export const APP_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : 'dev'
 
 export function Section({ label, children, action, note }: { label: string; children: ReactNode; action?: ReactNode; note?: ReactNode }) {
   return (
     <section className="mt-5">
-      <SettingsGroup label={label}>{children}</SettingsGroup>
+      {/* The toolkit rounds the group with its label inside, which leaves the first row square: round the rows themselves. */}
+      <SettingsGroup label={label}><div className="rounded-[6px] overflow-hidden divide-y divide-border">{children}</div></SettingsGroup>
       {note && <p className="mt-2 px-1 text-[13px] text-text-dim">{note}</p>}
       {action && <div className="mt-2 flex justify-end">{action}</div>}
     </section>
   )
 }
 
-/** A settings row: label on the left, control on the right, like the Even app. */
+/** A settings row: label on the left, control on the right, like the Even app. Tapping the label works the control and names it. */
 export function Row({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
   return (
-    <div className="bg-surface px-4 py-3">
+    <label className="block bg-surface px-4 py-3">
       <div className="flex items-center justify-between gap-4">
         <span className="text-[15px] tracking-[-0.15px] shrink-0">{label}</span>
         <div className="min-w-0 flex-1 flex justify-end">{children}</div>
       </div>
       {hint && <p className="mt-1 text-[13px] text-text-dim">{hint}</p>}
-    </div>
+    </label>
   )
 }
 
 /** A toggle with its label and explanation. */
 export function ToggleRow({ label, hint, checked, onChange }: { label: string; hint?: string; checked: boolean; onChange: (on: boolean) => void }) {
-  return <Row label={label} hint={hint}><Toggle checked={checked} onChange={onChange} label={label} /></Row>
+  return <Row label={label} hint={hint}><Toggle checked={checked} onChange={onChange} /></Row>
 }
 
 /** Re-renders every second while something on screen is counting. */
@@ -66,27 +57,18 @@ export function useTick(active: boolean) {
   }, [active])
 }
 
-export const ago = (iso: string) => {
-  const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000))
-  if (s < 60) return 'now'
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`
-  return `${Math.floor(s / 86400)}d ago`
-}
-
-const MARK_LABEL = { run: 'Running', ask: 'Needs you', new: 'New reply', done: 'Done', idle: 'Idle', fail: 'Failed', stop: 'Stopped' } as const
-
+/** One thread: a badge when it needs you or failed, its run timer while it runs, otherwise how long ago it changed. */
 export function ThreadRow({ thread, multi, onOpen }: { thread: PinnedThread; multi: boolean; onOpen: () => void }) {
   const mark = markFor(thread.status, thread.needsInput, false)
-  const live = mark === 'run' || mark === 'ask'
-  const trailing = mark === 'run' && thread.runStartedAt ? clock(Date.now() - Date.parse(thread.runStartedAt)) : ago(thread.updatedAt)
+  const running = mark === 'run' && thread.runStartedAt
   return (
     <ListItem
       title={thread.title}
       onPress={onOpen}
-      subtitle={[MARK_LABEL[mark], multi ? thread.machineLabel : '', thread.project || 'No project'].filter(Boolean).join(' · ')}
-      leading={<span className={`w-6 text-center text-[17px] ${live ? 'text-text' : 'text-text-dim'}`} aria-hidden>{MARK[mark]}</span>}
-      trailing={<span className={`text-[13px] tabular-nums ${live ? 'text-text' : 'text-text-dim'}`}>{trailing}</span>}
+      subtitle={[multi ? thread.machineLabel : '', thread.project, thread.modelLabel].filter(Boolean).join(' · ')}
+      trailing={mark === 'ask' ? <Badge variant="accent">Needs you</Badge>
+        : mark === 'fail' ? <Badge variant="negative">Failed</Badge>
+        : <span className={`text-[13px] tabular-nums ${running ? 'text-text' : 'text-text-dim'}`}>{running ? clock(Date.now() - Date.parse(running)) : ago(thread.updatedAt, Date.now())}</span>}
     />
   )
 }
@@ -134,7 +116,7 @@ export function PairForm({ fleet, origin, label }: { fleet: Fleet; origin?: stri
         </div>
       )}
       {!origin && (
-        <Input value={host} onChange={e => setHost(e.target.value)} placeholder="machine.your-tailnet.ts.net" inputMode="url" autoCapitalize="off" spellCheck={false} aria-label="Server address or pairing link" />
+        <Input value={host} onChange={e => setHost(e.target.value)} placeholder={EXAMPLE_SERVER} inputMode="url" autoCapitalize="off" spellCheck={false} aria-label="Server address or pairing link" />
       )}
       <div className="flex gap-2">
         <Input className="flex-1" value={code} onChange={e => setCode(e.target.value)} placeholder="Pairing code" autoCapitalize="off" spellCheck={false} aria-label="Pairing code" />

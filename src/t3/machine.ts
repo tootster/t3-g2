@@ -1,16 +1,19 @@
 import type { Net } from '../net'
 import { applyEvent, currentStep, type PendingRequest, fromSnapshot as liveFromSnapshot, type ThreadEvent, type ThreadLive } from './activity'
-import { AuthError, fetchThread } from './http'
+import { AuthError, fetchThread, transcribe } from './http'
 import {
   DIAGNOSTICS_SCOPE, emptyInsights, hasScope, PROVIDERS_SCOPE, readHost, readLimits, readScheduled, readUsage,
   runTaskNow, setTaskEnabled, useResetCredit, type Insights,
 } from './insights'
 import type { ResetTarget } from './limits'
-import { launchThread, type LaunchInput } from './launch'
+import { canOperate, launchThread, ReadOnlyError, type LaunchInput } from './launch'
 import { isBusy, isGlassesThread, isOtherThread, toPinned } from './pinned'
 import { rpc, warmRpc } from './rpc'
 import { parseServerConfig, type ServerConfig } from './serverConfig'
-import { respondToRequest, sendTextMessage, sendVoiceMessage, type RequestResponse } from './send'
+import {
+  implementProposedPlan, markThreadVisited, respondToRequest, sendTextMessage,
+  setThreadInteractionMode, settleThread, stopThreadTurn, type RequestResponse,
+} from './send'
 import type { Session } from './session'
 import { applyShellItem, emptyShell, type ShellItem, type ShellState } from './shellStore'
 import { openStream, type StreamHandle } from './stream'
@@ -66,6 +69,7 @@ export class Machine {
   private lastLive = 0
   private firstSnapshot = true
   private configCache: Promise<ServerConfig> | null = null
+  private assetUrlCache = new Map<string, Promise<string | null>>()
   private watched = new Map<string, Watched>()
   insights: Insights = emptyInsights()
   private insightAt: Partial<Record<keyof Insights, number>> = {}
@@ -295,8 +299,24 @@ export class Machine {
     return { close() { closed = true; handle?.close(); clearInterval(poller) } }
   }
 
-  sendVoice(thread: { id: string; status: ThreadStatus }, wav: Uint8Array, prompt: string) {
-    return this.guard(() => sendVoiceMessage(this.net, this.session, thread, wav, prompt))
+  /** Resolves a T3 image attachment or local media path into a signed same-origin image URL. */
+  resolveAssetUrl(resource: { _tag: 'attachment'; attachmentId: string } | { _tag: 'media-file'; path: string }): Promise<string | null> {
+    const key = resource._tag === 'attachment' ? `att:${resource.attachmentId}` : `file:${resource.path}`
+    const cached = this.assetUrlCache.get(key)
+    if (cached) return cached
+    const pending = rpc<{ relativeUrl?: string }>(this.net, this.session, 'assets.createUrl', { resource })
+      .then(res => (res?.relativeUrl ? `${this.session.origin}${res.relativeUrl}` : null))
+      .catch(() => null)
+    this.assetUrlCache.set(key, pending)
+    return pending
+  }
+
+  /** What was said in a recording, as text; empty when nothing was. */
+  transcribe(pcm: Uint8Array) {
+    return this.guard(async () => {
+      if (!canOperate(this.session)) throw new ReadOnlyError()
+      return transcribe(this.net, this.session, pcm)
+    })
   }
 
   respond(threadId: string, requestId: string, response: RequestResponse) {
@@ -305,6 +325,26 @@ export class Machine {
 
   sendText(thread: { id: string; status: ThreadStatus }, text: string) {
     return this.guard(() => sendTextMessage(this.net, this.session, thread, text))
+  }
+
+  stopTurn(threadId: string, force = false) {
+    return this.guard(() => stopThreadTurn(this.net, this.session, threadId, force))
+  }
+
+  setInteractionMode(threadId: string, mode: 'default' | 'plan') {
+    return this.guard(() => setThreadInteractionMode(this.net, this.session, threadId, mode))
+  }
+
+  implementPlan(threadId: string, planId: string) {
+    return this.guard(() => implementProposedPlan(this.net, this.session, threadId, planId))
+  }
+
+  settle(threadId: string) {
+    return this.guard(() => settleThread(this.net, this.session, threadId))
+  }
+
+  markVisited(threadId: string) {
+    void markThreadVisited(this.net, this.session, threadId)
   }
 
   async launch(input: Omit<LaunchInput, 'config'>) {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  accountOrder, dedupeAccounts, isPerModelWindow, visibleLimits, families, freeAt, isFree, limitWarnings, mergeAccounts, providerAccounts, shortNames, sourceAccounts,
-  spanText, windowTag, type LimitAccount, type LimitWindow, type RawSource,
+  accountOrder, dedupeAccounts, isPerModelWindow, visibleLimits, families, freeAt, isFree, limitWarnings, mergeAccounts, meterSummaries, providerAccounts, shortNames, sourceAccounts,
+  type LimitAccount, type LimitWindow, type RawSource,
 } from './limits'
 
 const NOW = Date.parse('2026-10-27T00:00:00Z')
@@ -56,14 +56,10 @@ describe('one account', () => {
     expect(isFree(blocked)).toBe(false)
     expect(freeAt(blocked)).toBe(NOW + 900 * 60_000) // the weekly outlasts the session
   })
-  it('tags windows and shortens names only when that stays unambiguous', () => {
-    expect([windowTag(win('Session', 0)), windowTag(win('Weekly', 0)), windowTag(win('Weekly · Fable', 0))]).toEqual(['S', 'W', 'F'])
+  it('shortens names only when that stays unambiguous', () => {
     const names = shortNames([account('raj', []), account('hitesh', []), { ...account('raj', [], { key: 'other' }), email: 'raj@y.com' }])
     expect(names.get('s/hitesh')).toBe('hitesh')
     expect(names.get('s/raj')).toBe('raj@x.com')
-  })
-  it('formats spans of time', () => {
-    expect([spanText(0), spanText(59 * 60_000), spanText(134 * 60_000), spanText(99 * 3_600_000)]).toEqual(['0m', '59m', '2h 14m', '4d 3h'])
   })
 })
 
@@ -120,15 +116,39 @@ describe('per-model limits', () => {
 describe('limit warnings', () => {
   const pool = [account('a', [win('Weekly', 100, 600)]), account('b', [win('Weekly', 90, 3000)])]
   it('judges the whole pool, not each account', () => {
-    expect(limitWarnings(pool, 90, NOW)).toEqual([{ key: 'claudeAgent:Weekly', text: 'Claude weekly: 5% left across 2 · resets in 10h 0m' }])
+    expect(limitWarnings(pool, 90, NOW)).toEqual([{ key: 'claudeAgent:Weekly', text: 'Claude weekly: 5% left across 2 · resets in 10h' }])
     expect(limitWarnings([account('a', [win('Weekly', 100, 600)]), account('b', [win('Weekly', 10)])], 90, NOW)).toEqual([])
   })
   it('says when the next account frees up if none is free', () => {
     const blocked = [account('a', [win('Weekly', 100, 600)]), account('b', [win('Weekly', 100, 300)])]
-    expect(limitWarnings(blocked, 90, NOW)[0].text).toBe('Claude weekly: 0% left across 2 · next free in 5h 0m')
+    expect(limitWarnings(blocked, 90, NOW)[0].text).toBe('Claude weekly: 0% left across 2 · next free in 5h')
   })
   it('names a single account plainly, and is off at 0', () => {
-    expect(limitWarnings([account('a', [win('Weekly', 92, 60)], { driver: 'codex', provider: 'Codex' })], 90, NOW)[0].text).toBe('Codex weekly 92% used · resets in 1h 0m')
+    expect(limitWarnings([account('a', [win('Weekly', 92, 60)], { driver: 'codex', provider: 'Codex' })], 90, NOW)[0].text).toBe('Codex weekly 92% used · resets in 1h')
     expect(limitWarnings(pool, 0, NOW)).toEqual([])
+  })
+})
+
+describe('AI usage meters and Antigravity windows', () => {
+  const ag = account('antigravity', [
+    { id: 'gemini-5h', kind: 'session', label: 'Gemini Models · 5-hour', usedPercent: 14, resetsAt: at(69), windowDurationMins: 300 },
+    { id: 'gemini-weekly', kind: 'weekly', label: 'Gemini Models · Weekly', usedPercent: 51, resetsAt: at(5340), windowDurationMins: 10080 },
+  ], { key: 'm/provider/antigravity', driver: 'antigravity', provider: 'Antigravity', source: null })
+
+  it('keeps Antigravity primary windows even when per-model limits are toggled off', () => {
+    const shown = visibleLimits([ag], false)
+    expect(shown[0].windows).toHaveLength(2)
+  })
+
+  it('produces compact Takashi-style provider meters for circular rings and the Dashboard widget', () => {
+    const claude = account('a', [
+      { id: 'five_hour', kind: 'session', label: 'Session', usedPercent: 36, resetsAt: at(59), windowDurationMins: 300 },
+      { id: 'seven_day', kind: 'weekly', label: 'Weekly', usedPercent: 65, resetsAt: at(192), windowDurationMins: 10080 },
+      { id: 'fable', kind: 'weekly', label: 'Weekly · Fable', usedPercent: 0, resetsAt: at(192), windowDurationMins: 10080 },
+    ])
+    const meters = meterSummaries([claude, ag], NOW)
+    expect(meters).toHaveLength(2)
+    expect(meters[0]).toMatchObject({ provider: 'Claude', primary: { tag: '5h', usedPercent: 36, reset: '59m' }, secondary: { tag: '7d', usedPercent: 65, reset: '3h12m' } })
+    expect(meters[1]).toMatchObject({ provider: 'Gemini', primary: { tag: '5h', usedPercent: 14, reset: '1h9m' }, secondary: { tag: '7d', usedPercent: 51, reset: '3d17h' } })
   })
 })

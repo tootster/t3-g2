@@ -3,7 +3,7 @@ import type { Store } from './t3/session'
 
 export const browserStore: Store = {
   async get(key) { try { return localStorage.getItem(key) } catch { return null } },
-  async set(key, value) { try { localStorage.setItem(key, value) } catch { /* storage unavailable */ } },
+  async set(key, value) { try { localStorage.setItem(key, value); return true } catch { return false } },
   async remove(key) { try { localStorage.removeItem(key) } catch { /* storage unavailable */ } },
 }
 
@@ -18,7 +18,8 @@ export function bridgeStore(bridge: EvenAppBridge): Store {
       return value ? value : browserStore.get(key)
     },
     async set(key, value) {
-      await Promise.all([bridge.setLocalStorage(key, value).catch(() => false), browserStore.set(key, value)])
+      const [saved] = await Promise.all([bridge.setLocalStorage(key, value).catch(() => false), browserStore.set(key, value)])
+      return saved
     },
     async remove(key) {
       await Promise.all([bridge.setLocalStorage(key, '').catch(() => false), browserStore.remove(key)])

@@ -1,29 +1,6 @@
-export const SAMPLE_RATE = 16_000
+/** The Even SDK records 16 kHz mono signed 16-bit little-endian PCM. */
+const SAMPLE_RATE = 16_000
 export const BYTES_PER_SECOND = SAMPLE_RATE * 2
-
-/** Wrap raw 16 kHz mono signed 16-bit little-endian PCM (what the Even SDK emits) in a WAV container. */
-export function pcm16ToWav(pcm: Uint8Array, sampleRate = SAMPLE_RATE): Uint8Array {
-  const out = new Uint8Array(44 + pcm.byteLength)
-  const view = new DataView(out.buffer)
-  const ascii = (offset: number, text: string) => {
-    for (let i = 0; i < text.length; i++) out[offset + i] = text.charCodeAt(i)
-  }
-  ascii(0, 'RIFF')
-  view.setUint32(4, 36 + pcm.byteLength, true)
-  ascii(8, 'WAVE')
-  ascii(12, 'fmt ')
-  view.setUint32(16, 16, true)
-  view.setUint16(20, 1, true) // PCM
-  view.setUint16(22, 1, true) // mono
-  view.setUint32(24, sampleRate, true)
-  view.setUint32(28, sampleRate * 2, true)
-  view.setUint16(32, 2, true)
-  view.setUint16(34, 16, true)
-  ascii(36, 'data')
-  view.setUint32(40, pcm.byteLength, true)
-  out.set(pcm, 44)
-  return out
-}
 
 export const durationMs = (pcm: Uint8Array) => Math.round((pcm.byteLength / BYTES_PER_SECOND) * 1000)
 
@@ -53,17 +30,4 @@ export const AUDIO_PROBLEM_TEXT: Record<AudioProblem, string> = {
   empty: 'No audio captured. Try again.',
   short: 'Too short. Hold while you speak.',
   silent: "Didn't hear anything. Try again.",
-}
-
-export class EmptyAudioError extends Error {
-  constructor(problem: AudioProblem) {
-    super(AUDIO_PROBLEM_TEXT[problem])
-    this.name = 'EmptyAudioError'
-  }
-}
-
-/** Throws unless the WAV (as built by pcm16ToWav) holds audible speech. Last line of defence before upload. */
-export function assertAudible(wav: Uint8Array): void {
-  const problem = audioProblem(wav.subarray(44))
-  if (problem) throw new EmptyAudioError(problem)
 }

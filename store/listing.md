@@ -27,7 +27,7 @@
 
 Keep your coding agents moving from your glasses.
 
-T3 Code G2 shows your T3 Code threads live: which agents are working, what each is doing right now, and replies as they stream in. Hold the touchpad to send a voice message that steers the running agent; the agent transcribes your audio on your own machine.
+T3 Code G2 shows your T3 Code threads live: which agents are working, what each is doing right now, and replies as they stream in. Hold the touchpad to send a voice message that steers the running agent; T3 turns it into text on your own machine.
 
 - Pages you choose and switch from the glasses menu: Pinned, Chats, a Dashboard, Usage, Scheduled tasks
 - Usage across all your Claude and Codex accounts, even behind a proxy: how many are free, which resets first, what is left, per-account limits, reset credits
@@ -51,7 +51,7 @@ An independent client; not affiliated with T3 Tools or Even Realities.
 
 **Access permissions:** Microphone (voice messages, only while you hold the touchpad), Local network (your own T3 server)
 
-**Data collection:** AI technology used. Your messages and voice recordings are sent to your own T3 Code server, where your AI coding agent processes them.
+**Data collection:** AI technology used. Your messages and voice recordings are sent to your own T3 Code server, which turns recordings into text there and passes your messages to your AI coding agent.
 
 **Third-party services:** None. The app talks only to T3 Code servers you pair.
 

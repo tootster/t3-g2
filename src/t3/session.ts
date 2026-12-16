@@ -8,7 +8,8 @@ export interface Session {
 /** Storage seam: Even's bridge storage on device, localStorage elsewhere. */
 export interface Store {
   get(key: string): Promise<string | null>
-  set(key: string, value: string): Promise<void>
+  /** True once the value is saved where the Even app reads it (widgets read the SDK's storage). */
+  set(key: string, value: string): Promise<boolean>
   remove(key: string): Promise<void>
 }
 

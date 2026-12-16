@@ -3,15 +3,15 @@ import { fitWidth, renderable, SAFETY_PX, textWidth, wrapWidth } from './font'
 
 describe('font metrics', () => {
   it('sums measured advances', () => {
-    expect(textWidth('il')).toBe(9)
+    expect(textWidth('il')).toBe(8)
     expect(textWidth('mm')).toBe(32)
     expect(textWidth('●')).toBe(20)
   })
   it('treats unknown glyphs as full-width', () => {
     expect(textWidth('日')).toBe(20)
   })
-  it('swaps glyphs the font drops', () => {
-    expect(renderable('use `npm`')).toBe("use 'npm'")
+  it('swaps or strips glyphs the firmware font lacks', () => {
+    expect(renderable('use `npm` ✅ built‑in')).toBe('use npm √ built-in')
   })
 })
 

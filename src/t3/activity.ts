@@ -9,13 +9,30 @@ export interface TurnItem {
   startedAt?: string | null
   fileName?: string
   input?: unknown
+  output?: unknown
   toolName?: string | null
   pattern?: string
   patterns?: string[]
-  steps?: Array<{ text: string; status: string }>
+  steps?: Array<{ id?: string; text: string; status: string }>
   streaming?: boolean
   exitCode?: number
   outputIndicatesFailure?: boolean
+  // proposed_plan
+  planId?: string
+  markdown?: string
+  // reasoning / system_notice
+  text?: string
+  message?: string
+  level?: string
+  // file_change
+  additions?: number
+  deletions?: number
+  diffStr?: string
+  oldStr?: string
+  newStr?: string
+  // error
+  failure?: { class?: string; message?: string; code?: string; retryable?: boolean; resetAt?: string }
+  retry?: { attempt?: number; maxAttempts?: number; retryDelayMs?: number }
   // user_input_request / approval_request
   /** A string on some servers, a number on others; the commands that answer it take a string. */
   requestId?: string | number
@@ -66,7 +83,8 @@ export function requestFrom(item: TurnItem): PendingRequest | null {
   return null
 }
 
-const APPROVAL_WHAT: Record<string, string> = {
+/** What each kind of approval asks, as a short question. */
+export const APPROVAL_WHAT: Record<string, string> = {
   command: 'Run a command?',
   'file-read': 'Read a file?',
   'file-change': 'Change files?',
@@ -114,8 +132,11 @@ export function labelFor(item: TurnItem): string | null {
     case 'assistant_message': return item.streaming ? 'writing reply' : null
     case 'subagent': return 'subagent working'
     case 'todo_list': {
+      const done = item.steps?.filter(s => s.status === 'completed').length ?? 0
+      const total = item.steps?.length ?? 0
       const step = item.steps?.find(s => s.status === 'running') ?? item.steps?.find(s => s.status === 'pending')
-      return step ? `plan: ${oneLine(step.text)}` : null
+      if (!step) return total ? `plan ${done}/${total}` : null
+      return total ? `${done}/${total} · ${oneLine(step.text)}` : `plan: ${oneLine(step.text)}`
     }
     case 'approval_request': return 'needs your approval'
     case 'user_input_request': return 'asking you a question'
@@ -129,16 +150,134 @@ function stepStatus(item: TurnItem): Step['status'] {
   return 'done'
 }
 
-/** Live view of one thread: its messages plus the trail of what the agent has been doing. */
+export interface ProposedPlan {
+  id: string
+  planId: string
+  markdown: string
+  streaming: boolean
+}
+
+export interface FileDiff {
+  id: string
+  fileName: string
+  additions: number
+  deletions: number
+  diff: string
+}
+
+export interface TodoStep {
+  text: string
+  status: 'pending' | 'running' | 'completed' | string
+}
+
+export interface ThreadErrorNotice {
+  id: string
+  text: string
+  level: 'error' | 'warning' | 'info'
+}
+
+export interface HtmlRenderRef {
+  id: string
+  attachmentId: string
+  title: string
+}
+
+/** Live view of one thread: its messages, activity trail, plans, diffs, reasoning, todos and alerts. */
 export interface ThreadLive {
   sequence: number
   messages: ThreadMessage[]
   steps: Step[]
   /** Open questions and approvals, oldest first. */
   requests: PendingRequest[]
+  /** Latest proposed plan in Plan mode, when present. */
+  plan?: ProposedPlan | null
+  /** Real file diffs from `file_change` items, newest last. */
+  diffs?: FileDiff[]
+  /** Latest live todo checklist steps. */
+  todos?: TodoStep[]
+  /** Latest live reasoning/thinking text while streaming. */
+  reasoning?: string | null
+  /** Latest turn error or system notice. */
+  errorNotice?: ThreadErrorNotice | null
+  /** Interactive HTML visuals produced by `html_render`. */
+  htmlRenders?: HtmlRenderRef[]
 }
 
-export const emptyLive = (): ThreadLive => ({ sequence: 0, messages: [], steps: [], requests: [] })
+export const emptyLive = (): ThreadLive => ({
+  sequence: 0,
+  messages: [],
+  steps: [],
+  requests: [],
+  plan: null,
+  diffs: [],
+  todos: [],
+  reasoning: null,
+  errorNotice: null,
+  htmlRenders: [],
+})
+
+function buildDiffString(item: TurnItem): { diff: string; additions: number; deletions: number } | null {
+  if (typeof item.diffStr === 'string' && item.diffStr.trim()) {
+    const lines = item.diffStr.replace(/\r\n?/g, '\n').split('\n')
+    const additions = item.additions ?? lines.filter(l => l.startsWith('+') && !l.startsWith('+++')).length
+    const deletions = item.deletions ?? lines.filter(l => l.startsWith('-') && !l.startsWith('---')).length
+    return { diff: item.diffStr, additions, deletions }
+  }
+  if (typeof item.oldStr === 'string' || typeof item.newStr === 'string') {
+    const oldLines = (item.oldStr ?? '').replace(/\r\n?/g, '\n').split('\n').filter(Boolean)
+    const newLines = (item.newStr ?? '').replace(/\r\n?/g, '\n').split('\n').filter(Boolean)
+    if (!oldLines.length && !newLines.length) return null
+    const diff = [
+      ...oldLines.slice(0, 12).map(l => `- ${l}`),
+      ...newLines.slice(0, 16).map(l => `+ ${l}`),
+    ].join('\n')
+    return { diff, additions: item.additions ?? newLines.length, deletions: item.deletions ?? oldLines.length }
+  }
+  return null
+}
+
+function applyRichTurnItem(live: ThreadLive, item: TurnItem): ThreadLive {
+  let next = live
+  if (item.type === 'proposed_plan' && typeof item.markdown === 'string' && item.markdown.trim()) {
+    next = {
+      ...next,
+      plan: { id: item.id, planId: item.planId || item.id, markdown: item.markdown, streaming: Boolean(item.streaming) },
+    }
+  } else if (item.type === 'file_change' && item.fileName) {
+    const built = buildDiffString(item)
+    if (built) {
+      const entry: FileDiff = { id: item.id, fileName: item.fileName, ...built }
+      const prev = next.diffs ?? []
+      const at = prev.findIndex(d => d.id === item.id)
+      const diffs = at >= 0 ? prev.map((d, i) => (i === at ? entry : d)) : [...prev, entry].slice(-8)
+      next = { ...next, diffs }
+    }
+  } else if (item.type === 'todo_list' && item.steps?.length) {
+    next = { ...next, todos: item.steps.map(s => ({ text: s.text, status: s.status })) }
+  } else if (item.type === 'reasoning' && typeof item.text === 'string' && item.text.trim()) {
+    next = { ...next, reasoning: item.text.trim() }
+  } else if (item.type === 'error' && item.failure?.message) {
+    const retry = item.retry?.attempt && item.retry?.maxAttempts ? ` (retry ${item.retry.attempt}/${item.retry.maxAttempts})` : ''
+    next = { ...next, errorNotice: { id: item.id, text: `${item.failure.message}${retry}`, level: 'error' } }
+  } else if (item.type === 'system_notice' && item.message) {
+    const level = item.level === 'error' || item.level === 'warning' ? item.level : 'info'
+    next = { ...next, errorNotice: { id: item.id, text: item.message, level } }
+  } else if (item.type === 'dynamic_tool' && item.output && typeof item.output === 'object') {
+    const out = item.output as { htmlRender?: { attachmentId?: string; title?: string }; sentMessage?: string }
+    if (out.htmlRender?.attachmentId) {
+      const ref: HtmlRenderRef = {
+        id: item.id,
+        attachmentId: out.htmlRender.attachmentId,
+        title: out.htmlRender.title || 'Visual',
+      }
+      const prev = next.htmlRenders ?? []
+      if (!prev.some(r => r.attachmentId === ref.attachmentId)) {
+        next = { ...next, htmlRenders: [...prev, ref].slice(-6) }
+      }
+    }
+  }
+  return next
+}
 
 function upsertRequest(requests: PendingRequest[], item: TurnItem): PendingRequest[] {
   if (item.type !== 'user_input_request' && item.type !== 'approval_request') return requests
@@ -163,30 +302,20 @@ function upsertMessage(messages: ThreadMessage[], message: ThreadMessage): Threa
   return [...messages, message].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
 }
 
-/**
- * A snapshot fetched with compact ids refers to ids by position in its `ids` table: a request's
- * `requestId` is then a number, and the string the server's commands take is `ids[number]`.
- */
-export function resolveRequestId(item: TurnItem, ids: readonly string[] | undefined): TurnItem {
-  if (typeof item.requestId !== 'number' || !ids) return item
-  const full = ids[item.requestId]
-  return typeof full === 'string' ? { ...item, requestId: full } : item
-}
-
 export function fromSnapshot(snapshot: {
   snapshotSequence: number
-  ids?: string[]
   projection: { messages: ThreadMessage[]; visibleTurnItems?: Array<{ item?: TurnItem }> }
 }): ThreadLive {
-  let steps: Step[] = []
-  let requests: PendingRequest[] = []
+  let live: ThreadLive = { ...emptyLive(), sequence: snapshot.snapshotSequence, messages: snapshot.projection.messages }
   for (const row of snapshot.projection.visibleTurnItems ?? []) {
     if (!row.item) continue
-    const item = resolveRequestId(row.item, snapshot.ids)
-    steps = upsertStep(steps, item)
-    requests = upsertRequest(requests, item)
+    live = applyRichTurnItem({
+      ...live,
+      steps: upsertStep(live.steps, row.item),
+      requests: upsertRequest(live.requests, row.item),
+    }, row.item)
   }
-  return { sequence: snapshot.snapshotSequence, messages: snapshot.projection.messages, steps, requests }
+  return live
 }
 
 export interface ThreadEvent {
@@ -205,7 +334,12 @@ export function applyEvent(live: ThreadLive, item: ThreadEvent): ThreadLive {
   }
   if (type === 'turn-item.updated') {
     const item = payload as TurnItem
-    return { ...live, sequence, steps: upsertStep(live.steps, item), requests: upsertRequest(live.requests, item) }
+    return applyRichTurnItem({
+      ...live,
+      sequence,
+      steps: upsertStep(live.steps, item),
+      requests: upsertRequest(live.requests, item),
+    }, item)
   }
   return sequence === live.sequence ? live : { ...live, sequence }
 }

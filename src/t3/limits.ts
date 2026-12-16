@@ -1,7 +1,9 @@
+import { span } from '../time'
+
 /**
- * Usage limits across every account. T3 Code reports them two ways: each provider's own sign-in
- * (`server.refreshProviders`), and any number of accounts behind a usage-limit source such as a proxy
- * that holds many Claude and Codex subscriptions (`subscribeServerConfig` with `usageLimitSources`).
+ * Usage limits across every account. T3 Code reports both kinds on its `subscribeServerConfig` stream:
+ * each provider's own sign-in (in the config snapshot), and any number of accounts behind a usage-limit
+ * source such as a proxy that holds many Claude and Codex subscriptions (with `usageLimitSources`).
  * Both become the same thing here: an account with windows, and optionally a reset credit.
  */
 
@@ -152,7 +154,13 @@ export const isPerModelWindow = (w: LimitWindow) => w.label.includes('·')
 /** The accounts as they are to be shown: without per-model windows when those are switched off. */
 export function visibleLimits(accounts: LimitAccount[], showPerModel: boolean): LimitAccount[] {
   if (showPerModel) return accounts
-  return accounts.map(a => (a.windows.some(isPerModelWindow) ? { ...a, windows: a.windows.filter(w => !isPerModelWindow(w)) } : a))
+  return accounts.map(a => {
+    if (!a.windows.some(isPerModelWindow)) return a
+    // Only strip sub-model windows when the account also has account-wide windows; providers like
+    // Antigravity name every primary window with "·" ("Gemini Models · 5-hour", "Gemini Models · Weekly").
+    const primary = a.windows.filter(w => !isPerModelWindow(w))
+    return primary.length ? { ...a, windows: primary } : a
+  })
 }
 
 /** A window with nothing left. */
@@ -172,19 +180,6 @@ export function freeAt(a: LimitAccount): number | null {
 }
 
 export const isFree = (a: LimitAccount) => !a.windows.some(isFull)
-
-/** Windows that say anything, in a steady order: session, weekly, then the rest. */
-export function orderedWindows(a: LimitAccount): LimitWindow[] {
-  const rank = (w: LimitWindow) => (w.kind === 'session' ? 0 : w.kind === 'weekly' && !w.label.includes('·') ? 1 : 2)
-  return [...a.windows].sort((x, y) => rank(x) - rank(y) || x.label.localeCompare(y.label))
-}
-
-/** "S", "W", or the qualifier of "Weekly · Fable" ("F"). */
-export function windowTag(w: LimitWindow): string {
-  const suffix = w.label.split('·')[1]?.trim()
-  if (suffix) return suffix[0].toUpperCase()
-  return w.kind === 'session' ? 'S' : w.kind === 'weekly' ? 'W' : w.kind === 'monthly' ? 'M' : (w.label[0] ?? '?').toUpperCase()
-}
 
 /** The account's name, shortened to the part before the @ when that is enough to tell accounts apart. */
 export function shortNames(accounts: LimitAccount[]): Map<string, string> {
@@ -207,6 +202,8 @@ export interface PooledWindow {
   withRoom: number
   /** Average used across accounts, 0..100. */
   usedPercent: number
+  /** Window duration in minutes when reported (e.g. 300 for 5h, 10080 for 7d). */
+  windowDurationMins?: number
   /** The earliest reset of any account's window, and whose it is. */
   firstReset: { at: number; name: string } | null
 }
@@ -242,6 +239,7 @@ export function families(accounts: LimitAccount[]): Family[] {
         label, kind: items[0].w.kind, accounts: items.length,
         withRoom: items.filter(i => !isFull(i.w)).length,
         usedPercent: items.reduce((s, i) => s + i.w.usedPercent, 0) / items.length,
+        windowDurationMins: items[0].w.windowDurationMins,
         firstReset: resets[0] ? { at: timeOf(resets[0].w.resetsAt), name: names.get(resets[0].a.key) ?? resets[0].a.name } : null,
       }
     }).sort((x, y) => (x.kind === 'session' ? 0 : x.kind === 'weekly' && !x.label.includes('·') ? 1 : 2) - (y.kind === 'session' ? 0 : y.kind === 'weekly' && !y.label.includes('·') ? 1 : 2) || x.label.localeCompare(y.label))
@@ -288,7 +286,7 @@ export function limitWarnings(accounts: LimitAccount[], percent: number, now: nu
   return families(accounts).flatMap(f => f.windows.filter(w => w.usedPercent >= percent).map(w => {
     const many = f.counted > 1
     const left = Math.round(100 - w.usedPercent)
-    const reset = f.nextFree && f.free === 0 ? ` · next free in ${spanText(f.nextFree.at - now)}` : w.firstReset ? ` · resets in ${spanText(w.firstReset.at - now)}` : ''
+    const reset = f.nextFree && f.free === 0 ? ` · next free in ${span(f.nextFree.at - now)}` : w.firstReset ? ` · resets in ${span(w.firstReset.at - now)}` : ''
     return {
       key: `${f.driver}:${w.label}`,
       text: many ? `${f.provider} ${w.label.toLowerCase()}: ${left}% left across ${f.counted}${reset}` : `${f.provider} ${w.label.toLowerCase()} ${Math.round(w.usedPercent)}% used${reset}`,
@@ -296,11 +294,107 @@ export function limitWarnings(accounts: LimitAccount[], percent: number, now: nu
   }))
 }
 
-/** "59m", "2h 14m", "4d 3h". */
-export function spanText(ms: number): string {
-  const mins = Math.max(0, Math.round(ms / 60_000))
-  if (mins < 60) return `${mins}m`
-  if (mins < 24 * 60) return `${Math.floor(mins / 60)}h ${mins % 60}m`
-  const hours = Math.floor(mins / 60)
-  return `${Math.floor(hours / 24)}d ${hours % 24}h`
+// --- compact AI usage meters (rings + dashboard widget + usage screen) --------------------------
+
+export interface MeterWindow {
+  /** Short window tag like "5h", "7d", "30d". */
+  tag: string
+  label: string
+  kind: string
+  /** Percentage used, 0..100. */
+  usedPercent: number
+  /** Percentage remaining, 0..100. */
+  leftPercent: number
+  /** Compact countdown like "59m", "2h13m", "3d4h", or "". */
+  reset: string
+  accounts: number
+  withRoom: number
+}
+
+export interface ProviderMeter {
+  driver: string
+  /** Display name kept short for rings and widget columns ("Claude", "Codex", "Gemini"). */
+  provider: string
+  counted: number
+  free: number
+  credits: number
+  /** Primary window for the outer circular gauge (most urgent or primary session/weekly). */
+  primary: MeterWindow
+  /** Secondary window when a provider reports both 5h and 7d (rendered as inner ring / 2nd column). */
+  secondary: MeterWindow | null
+  windows: MeterWindow[]
+  nextFree: string
+}
+
+/** Compact span without spaces ("59m", "2h13m", "3d4h") for tight gauge & widget labels. */
+export function compactSpan(ms: number): string {
+  return span(ms).replace(/\s+/g, '')
+}
+
+/** Short window duration tag: "5h", "7d", "30d". */
+export function windowShortTag(w: Pick<PooledWindow, 'kind' | 'label' | 'windowDurationMins'>): string {
+  const mins = w.windowDurationMins
+  if (typeof mins === 'number' && mins > 0) {
+    if (mins % 1440 === 0) return `${mins / 1440}d`
+    if (mins % 60 === 0) return `${mins / 60}h`
+    return `${mins}m`
+  }
+  if (w.kind === 'session' || /5[- ]?hour|session/i.test(w.label)) return '5h'
+  if (w.kind === 'weekly' || /week|7d/i.test(w.label)) return '7d'
+  if (w.kind === 'monthly' || /month|30d/i.test(w.label)) return '30d'
+  return w.label.slice(0, 4)
+}
+
+/** Short gauge label: Antigravity's Gemini-primary pools read cleanly as "Gemini" on a small ring. */
+function shortProviderLabel(f: Family): string {
+  if (f.driver === 'antigravity' && f.windows.some(w => /gemini/i.test(w.label))) return 'Gemini'
+  return f.provider
+}
+
+/**
+ * Picks primary/secondary windows per provider for circular gauges and the Dashboard widget.
+ * Keeps real 5h + 7d pairs together (dropping model sub-variants like "Weekly · Fable" from the
+ * two main rings, while keeping Antigravity's Gemini 5h + 7d pair intact).
+ */
+export function meterSummaries(accounts: LimitAccount[], now: number): ProviderMeter[] {
+  const out: ProviderMeter[] = []
+  for (const f of families(accounts).filter(x => x.counted > 0 && x.windows.length > 0)) {
+    const provider = shortProviderLabel(f)
+    // Prefer account-wide windows first; for Antigravity prefer Gemini Models windows over 3p fallback.
+    const accountWide = f.windows.filter(w => !w.label.includes('·'))
+    const geminiOnly = f.driver === 'antigravity' ? f.windows.filter(w => /^gemini/i.test(w.label)) : []
+    const core = accountWide.length ? accountWide : geminiOnly.length ? geminiOnly : f.windows
+
+    const toMeter = (w: PooledWindow): MeterWindow => {
+      const used = Math.max(0, Math.min(100, Math.round(w.usedPercent)))
+      return {
+        tag: windowShortTag(w),
+        label: w.label,
+        kind: w.kind,
+        usedPercent: used,
+        leftPercent: 100 - used,
+        reset: w.firstReset && w.firstReset.at > now ? compactSpan(w.firstReset.at - now) : '',
+        accounts: w.accounts,
+        withRoom: w.withRoom,
+      }
+    }
+
+    const mapped = core.map(toMeter)
+    // Order: 5h/session first, then 7d/weekly, then others.
+    mapped.sort((a, b) => (a.kind === 'session' ? 0 : a.kind === 'weekly' ? 1 : 2) - (b.kind === 'session' ? 0 : b.kind === 'weekly' ? 1 : 2))
+    const primary = mapped[0]
+    const secondary = mapped[1] ?? null
+    out.push({
+      driver: f.driver,
+      provider,
+      counted: f.counted,
+      free: f.free,
+      credits: f.credits,
+      primary,
+      secondary,
+      windows: mapped,
+      nextFree: f.nextFree && f.nextFree.at > now ? compactSpan(f.nextFree.at - now) : '',
+    })
+  }
+  return out
 }

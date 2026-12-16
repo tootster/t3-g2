@@ -1,5 +1,6 @@
 node_modules
 dist
+dist-server
 *.ehpk
 .DS_Store
 .env.local

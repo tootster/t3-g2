@@ -36,8 +36,9 @@ export async function diagnose(net: Net, session: Session): Promise<DiagStep[]> 
       headers: { authorization: `Bearer ${session.accessToken}`, 'x-t3-orchestration-protocol': '2' },
       signal: AbortSignal.timeout(8_000),
     })
-    if (response.status === 401 || response.status === 403) throw new AuthError()
     if (!response.ok) throw new Error(`Server returned ${response.status}`)
+    // The server answers 200 to anyone; only `authenticated` says it took this device's token.
+    if (((await response.json()) as { authenticated?: unknown }).authenticated !== true) throw new AuthError()
     return 'session accepted'
   }))
 

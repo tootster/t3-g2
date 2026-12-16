@@ -23,11 +23,19 @@ export interface SpendTotals {
   cachedShare: number
 }
 
+export interface DailySpend {
+  day: string
+  costUsd: number
+  tokens: number
+}
+
 export interface UsageDigest {
   today: SpendTotals
   week: SpendTotals
   /** Last 7 days, most expensive first. */
   models: Array<{ model: string; costUsd: number; tokens: number }>
+  /** Daily spend across the last 7 days, oldest first, for the usage graph. */
+  daily?: DailySpend[]
 }
 
 export interface HostResources {
@@ -129,11 +137,24 @@ function totals(buckets: RawBucket[]): SpendTotals {
 
 export function digestUsage(buckets: RawBucket[], today: string): UsageDigest {
   const byModel = new Map<string, RawBucket[]>()
-  for (const b of buckets) byModel.set(b.model, [...(byModel.get(b.model) ?? []), b])
+  const byDay = new Map<string, RawBucket[]>()
+  for (const b of buckets) {
+    byModel.set(b.model, [...(byModel.get(b.model) ?? []), b])
+    byDay.set(b.day, [...(byDay.get(b.day) ?? []), b])
+  }
   const models = [...byModel].map(([model, list]) => ({ model, ...totals(list) }))
     .sort((a, b) => b.costUsd - a.costUsd)
     .map(({ model, costUsd, tokens }) => ({ model, costUsd, tokens }))
-  return { today: totals(buckets.filter(b => b.day === today)), week: totals(buckets), models }
+  // Build an ordered 7-day series ending on `today`, filling $0 for quiet days.
+  const endMs = Date.parse(`${today}T12:00:00Z`)
+  const daily: DailySpend[] = Number.isNaN(endMs)
+    ? [...byDay].sort(([a], [b]) => a.localeCompare(b)).map(([day, list]) => { const t = totals(list); return { day, costUsd: t.costUsd, tokens: t.tokens } })
+    : Array.from({ length: 7 }, (_, i) => {
+        const day = new Date(endMs - (6 - i) * 86_400_000).toISOString().slice(0, 10)
+        const t = totals(byDay.get(day) ?? [])
+        return { day, costUsd: t.costUsd, tokens: t.tokens }
+      })
+  return { today: totals(buckets.filter(b => b.day === today)), week: totals(buckets), models, daily }
 }
 
 /** Spend over the last 7 days, scanned from the providers' transcripts on that machine. */
@@ -150,13 +171,27 @@ export async function readHost(net: Net, session: Session): Promise<HostResource
   return { cpu: r.cpuUtilization, usedMemoryBytes: r.totalMemoryBytes - r.availableMemoryBytes, totalMemoryBytes: r.totalMemoryBytes }
 }
 
-/** Every scheduled task: soonest first, paused ones last. */
-export async function readScheduled(net: Net, session: Session): Promise<ScheduledTask[]> {
-  const r = await rpc<{ tasks: Array<{ id: string; title: string; enabled: boolean; nextRunAt: string | null; lastRunAt?: string | null; lastRunStatus?: unknown }> }>(net, session, 'scheduledTasks.list', {})
-  return sortTasks((r.tasks ?? []).map(t => ({
-    id: t.id, title: t.title, enabled: t.enabled, nextRunAt: t.nextRunAt ?? null, lastRunAt: t.lastRunAt ?? null,
-    lastRunStatus: typeof t.lastRunStatus === 'string' ? t.lastRunStatus : null,
-  })))
+interface RawTask { id: string; title: string; enabled: boolean; nextRunAt?: string | null; lastRunAt?: string | null; lastRunStatus?: unknown }
+
+/**
+ * Every scheduled task, soonest first and paused ones last. The server only streams its task list: the
+ * first item is the whole list, so take it and hang up.
+ */
+export function readScheduled(net: Net, session: Session, timeoutMs = 15_000): Promise<ScheduledTask[]> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { handle.close(); reject(new Error('The server did not list its tasks.')) }, timeoutMs)
+    const handle = openStream<{ tasks?: RawTask[] }>({
+      net, session, tag: 'scheduledTasks.subscribe', payload: () => ({}),
+      onItem: item => {
+        clearTimeout(timer)
+        handle.close()
+        resolve(sortTasks((item.tasks ?? []).map(t => ({
+          id: t.id, title: t.title, enabled: t.enabled, nextRunAt: t.nextRunAt ?? null, lastRunAt: t.lastRunAt ?? null,
+          lastRunStatus: typeof t.lastRunStatus === 'string' ? t.lastRunStatus : null,
+        }))))
+      },
+    })
+  })
 }
 
 export function sortTasks(tasks: ScheduledTask[]): ScheduledTask[] {

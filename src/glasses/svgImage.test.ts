@@ -24,11 +24,12 @@ describe('inline SVG in a reply', () => {
     expect(safeSvg('<svg><use href="#a"/><defs><linearGradient id="a"/></defs><rect fill="url(#a)"/></svg>')).toBe(false) // <use> is out entirely
     expect(safeSvg('<svg><defs><linearGradient id="a"/></defs><rect fill="url(#a)"/></svg>')).toBe(true)
   })
-  it('sizes the picture to the glasses: at most 288 x 144, keeping proportions', () => {
-    expect(imageSize('<svg viewBox="0 0 288 120">')).toEqual({ w: 288, h: 120 })
-    expect(imageSize('<svg viewBox="0 0 100 100">')).toEqual({ w: 144, h: 144 })
-    expect(imageSize('<svg width="600" height="150">')).toEqual({ w: 288, h: 72 })
-    expect(imageSize('<svg>')).toEqual({ w: 288, h: 121 })
+  it('sizes the picture beside the text: at most 200 x 100, keeping proportions', () => {
+    expect(imageSize('<svg viewBox="0 0 200 100">')).toEqual({ w: 200, h: 100 })
+    expect(imageSize('<svg viewBox="0 0 288 120">')).toEqual({ w: 200, h: 83 })
+    expect(imageSize('<svg viewBox="0 0 100 100">')).toEqual({ w: 100, h: 100 })
+    expect(imageSize('<svg width="600" height="150">')).toEqual({ w: 200, h: 50 })
+    expect(imageSize('<svg>')).toEqual({ w: 200, h: 84 })
     expect(imageSize('<svg viewBox="0 0 1000 5">').h).toBeGreaterThanOrEqual(20)
   })
   it('hashes text stably and differently', () => {
