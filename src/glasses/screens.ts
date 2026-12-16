@@ -326,13 +326,14 @@ export function historyLines(
       for (const att of imgAtts) lines.push(truncateWord(`[Photo: ${att.name || 'image'}]`, widthPx))
       if (turn.replies.length) lines.push('')
     }
-    turn.replies.forEach((reply, idx) => {
+    // Show newest assistant reply first inside a long multi-reply turn so you never scroll past hours of progress logs.
+    ;[...turn.replies].reverse().forEach((reply, idx) => {
       if (idx > 0) lines.push('')
       const body = reply.text.trim() ? formatG2Markdown(reply.text, widthPx) : []
       if (reply.streaming && body.length) body[body.length - 1] = `${body.at(-1) ?? ''}…`
       lines.push(...body)
       const imgAtts = (reply.attachments ?? []).filter(a => a.type === 'image')
-      for (const att of imgAtts) lines.push(truncateWord(`[Photo: ${att.name || 'image'} · tap for HD]`, widthPx))
+      for (const att of imgAtts) lines.push(truncateWord(`[Photo: ${att.name || 'image'}]`, widthPx))
     })
 
     // Place inline diffs & active plan checklist cleanly right below the latest reply so the main
@@ -389,9 +390,9 @@ export function articleChunks(
 }
 
 /**
- * Live streaming tail-follow renderer: formats the active turn up to `revealChars` (smooth
- * typewriter reveal) with a live cursor `┃`, then slices the trailing `maxRows` lines so newly
- * typed lines roll smoothly upwards at the bottom of the rounded reading card.
+ * Bottom-pinned thread renderer: formats the trailing messages in chronological order (with
+ * optional smooth typewriter reveal on the latest assistant reply) and slices strictly to the
+ * final `maxRows` lines so opening or tapping a thread always lands at the very bottom.
  */
 export function tailFollowText(
   messages: Said[],
@@ -403,53 +404,71 @@ export function tailFollowText(
   cursor = true,
   reasoning?: string | null,
 ): { text: string; totalChars: number; lineCount: number } {
-  const visible = messages.filter(chatOnly).filter(m => m.text.trim())
+  const visible = messages.filter(chatOnly).filter(m => m.text.trim() || (m.attachments && m.attachments.length > 0))
   if (!visible.length && !reasoning) {
     const head = metaLine ? `${truncateWord(metaLine.toUpperCase(), widthPx)}\n\n` : ''
     return { text: `${head}Waiting for reply…`, totalChars: 0, lineCount: 1 }
   }
-  // Find the latest user opener and all assistant messages after it.
-  let startIdx = Math.max(0, visible.length - 1)
-  while (startIdx > 0 && visible[startIdx].role !== 'user') startIdx--
-  const slice = visible.slice(startIdx)
-  const opener = slice[0]?.role === 'user' ? slice[0] : null
-  const replies = opener ? slice.slice(1) : slice
-  const fullReply = replies.map(r => r.text.trim()).filter(Boolean).join('\n\n')
-  const totalChars = fullReply.length
+
+  // Keep only the last few messages so huge 16-hour threads render instantaneously at the bottom.
+  const recent = visible.slice(-6)
+  const lastAssistantIdx = recent.findLastIndex(m => m.role === 'assistant' && m.text.trim())
+  const latestAssistant = lastAssistantIdx >= 0 ? recent[lastAssistantIdx].text.trim() : ''
+  const totalChars = latestAssistant.length
   const shownChars = Math.max(0, Math.min(totalChars, revealChars))
-  const partial = fullReply.slice(0, shownChars)
 
   const lines: string[] = []
-  if (metaLine && shownChars < 120) {
+  if (metaLine && recent.length <= 2 && shownChars < 120) {
     lines.push(truncateWord(metaLine.toUpperCase(), widthPx))
   }
-  if (opener) {
-    const raw = opener.text.startsWith(VOICE_PREFIX) ? '(voice message)' : inlineMarkdown(opener.text.replace(/\s+/g, ' '), widthPx)
-    const fromAgent = isFromAgent(opener)
-    const head = fromAgent
-      ? `${AGENT_MARK} ${(opener.senderThreadId && senderName(opener.senderThreadId)) || 'agent'}: `
-      : '› '
-    lines.push(...wrapMeasured(raw, widthPx, head, '  ').slice(0, 2))
-    lines.push('')
-  }
-  if (partial.trim()) {
-    const formatted = formatG2Markdown(partial, widthPx)
-    if (cursor && formatted.length) {
-      const tip = formatted[formatted.length - 1]
-      formatted[formatted.length - 1] = textWidth(`${tip}┃`) <= widthPx ? `${tip}┃` : tip
+
+  recent.forEach((m, idx) => {
+    if (lines.length) lines.push('')
+    if (m.role === 'user') {
+      const raw = m.text.startsWith(VOICE_PREFIX) ? '(voice message)' : inlineMarkdown(m.text.replace(/\s+/g, ' '), widthPx)
+      const fromAgent = isFromAgent(m)
+      const head = fromAgent
+        ? `${AGENT_MARK} ${(m.senderThreadId && senderName(m.senderThreadId)) || 'agent'}: `
+        : '› '
+      if (raw) lines.push(...wrapMeasured(raw, widthPx, head, '  ').slice(0, 3))
+      for (const att of (m.attachments ?? []).filter(a => a.type === 'image')) {
+        lines.push(truncateWord(`[Photo: ${att.name || 'image'}]`, widthPx))
+      }
+      return
     }
-    lines.push(...formatted)
-  } else if (reasoning?.trim()) {
-    // Show live trailing reasoning lines while waiting for the first answer token.
-    const clean = inlineMarkdown(reasoning.replace(/\s+/g, ' '), widthPx)
-    const rLines = wrapMeasured(clean, widthPx, '· ', '  ').slice(-3)
-    if (cursor && rLines.length) rLines[rLines.length - 1] = `${rLines[rLines.length - 1]}┃`
-    lines.push(...rLines)
-  } else {
-    lines.push(cursor ? '┃' : '…')
+    const text = idx === lastAssistantIdx ? m.text.trim().slice(0, shownChars) : m.text.trim()
+    if (text) {
+      const formatted = formatG2Markdown(text, widthPx)
+      if (idx === lastAssistantIdx && cursor && formatted.length) {
+        const tip = formatted[formatted.length - 1]
+        formatted[formatted.length - 1] = textWidth(`${tip}┃`) <= widthPx ? `${tip}┃` : tip
+      }
+      lines.push(...formatted)
+    }
+    for (const att of (m.attachments ?? []).filter(a => a.type === 'image')) {
+      lines.push(truncateWord(`[Photo: ${att.name || 'image'}]`, widthPx))
+    }
+  })
+
+  // If waiting for the next assistant reply while busy, show live reasoning or cursor at the bottom.
+  const lastMsg = recent.at(-1)
+  if (lastMsg?.role === 'user' || (lastAssistantIdx >= 0 && !latestAssistant.slice(0, shownChars).trim())) {
+    if (reasoning?.trim()) {
+      const clean = inlineMarkdown(reasoning.replace(/\s+/g, ' '), widthPx)
+      const rLines = wrapMeasured(clean, widthPx, '· ', '  ').slice(-3)
+      if (cursor && rLines.length) rLines[rLines.length - 1] = `${rLines[rLines.length - 1]}┃`
+      if (lines.length) lines.push('')
+      lines.push(...rLines)
+    } else if (cursor) {
+      if (lines.length) lines.push('')
+      lines.push('┃')
+    }
   }
-  // Pin strictly to the trailing `maxRows` lines so the latest typed words always sit at the bottom.
+
+  // Pin strictly to the trailing `maxRows` lines so the latest words always sit at the bottom,
+  // skipping any orphan closing rule (`╰───` / `────`) or blank line right at the top edge.
   const tail = lines.slice(-maxRows)
+  while (tail.length > 1 && (!tail[0].trim() || /^[╰─]+$/.test(tail[0].trim()))) tail.shift()
   return { text: fitBytes(tail.join('\n'), MAX_TEXT_BYTES), totalChars, lineCount: lines.length }
 }
 

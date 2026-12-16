@@ -306,7 +306,8 @@ export function fromSnapshot(snapshot: {
   snapshotSequence: number
   projection: { messages: ThreadMessage[]; visibleTurnItems?: Array<{ item?: TurnItem }> }
 }): ThreadLive {
-  let live: ThreadLive = { ...emptyLive(), sequence: snapshot.snapshotSequence, messages: snapshot.projection.messages }
+  const sorted = [...snapshot.projection.messages].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+  let live: ThreadLive = { ...emptyLive(), sequence: snapshot.snapshotSequence, messages: sorted }
   for (const row of snapshot.projection.visibleTurnItems ?? []) {
     if (!row.item) continue
     live = applyRichTurnItem({

@@ -28,7 +28,7 @@ describe('g2text News markdown formatter', () => {
     expect(lines.some(l => l.startsWith('╭─ TS '))).toBe(true)
     expect(lines.some(l => l.startsWith('│ await page.getByRole'))).toBe(true)
     expect(lines.some(l => l.startsWith('╰─'))).toBe(true)
-    expect(lines.some(l => l.includes('CI') && l.includes('7/8') && l.includes('20/20'))).toBe(true)
+    expect(lines.some(l => l.startsWith('• CI — Before: 7/8 · After: 20/20'))).toBe(true)
     for (const line of lines) expect(textWidth(line)).toBeLessThanOrEqual(505)
   })
 

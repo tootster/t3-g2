@@ -8,8 +8,8 @@ Your [T3 Code](https://github.com/pingdotgg/t3code) agents on **Even Realities G
 
 - **Even-OS UX & 60 Hz native scrolling** — lists and threads use the G2 firmware's native `isEventCapture` smooth scrolling, rounded cards, full-width pill rows, and [`@evenrealities/pretext`](https://www.npmjs.com/package/@evenrealities/pretext) exact firmware glyph widths & filtering.
 - **Circular AI Usage Meters & 7-day spend chart** — concentric circular gauges for Claude, Codex, and Gemini rate limits alongside a 7-day daily spend bar graph on the glasses Usage screen, matching SVG rings on the phone Threads tab, and compact meters on the Dashboard widget.
-- **T3 Chat formatting parity on G2** — headings, bullets, `★ Insight` callouts, `<details>` blocks, LaTeX→Unicode math, PR badges, optical tables, **inline Atkinson-dithered photos**, and full-screen `544×208` **SF Mono code & diff cards** you can step through with `[CODE]` / `[DIFF]` / `[IMG]` inspection.
-- **Live streaming tail-follow & thread controls** — opening an active thread sticks cleanly to the latest output with smooth typewriter ticks and reasoning preview, model & Plan/PR badges in the header, and quick actions (`Stop agent` / `Force stop`, `Implement plan`, `Switch to Plan`, `Mark done`).
+- **T3 Chat formatting parity on G2** — clean, text-first News reading: headings, bullets, `★ Insight` callouts, `<details>` blocks, LaTeX→Unicode math, PR badges, framed inline code & diff boxes, readable bulleted text for Markdown tables, and optional Atkinson-dithered photo viewing from the glasses menu.
+- **Bottom-pinned threads & instant tap-to-bottom** — opening any thread lands right at the bottom on the latest reply and stays stuck to the bottom as new text streams in; swipe up to smoothly scroll back through history, and tap any time to snap back to the bottom (or answer a pending question/approval). Model/Plan/PR badges and quick thread actions (`Stop agent` / `Force stop`, `Implement plan`, `Switch to Plan`, `Mark done`).
 - **Push-to-talk voice & hands-free mode** — hold the touchpad to speak, transcribe locally on your T3 server, cancel during the countdown, or switch to hands-free recording from the menu.
 - **Dashboard widget, glasses notifications & ContextOS integration** — optional lightweight adapter (`server/`) serves Even App 2.5.0 Dashboard widgets and glasses notifications, exposes a localhost-only summary (`GET /g2/summary`) for companion apps like **[Even ContextOS](https://github.com/tootster/even-contextos)**, and checks ContextOS's interruptibility policy (`GET /api/policy/interrupt`) before buzzing your glasses so agents never interrupt meetings or driving.
 
@@ -17,13 +17,11 @@ Your [T3 Code](https://github.com/pingdotgg/t3code) agents on **Even Realities G
 |---|---|---|
 | ![Circular AI Usage Meter rings and 7-day spend bar chart](assets/screenshots/usage.png) | ![Full-screen News-style smooth thread reader](assets/screenshots/thread.png) | ![Even-OS Dashboard with rounded glance cards and mini rings](assets/screenshots/dashboard.png) |
 
-### Inline code & full-screen HD cards (1 tap)
+### Inline code, photos & 60 Hz smooth scrolling
 
-| **Inline Framed Code Box** | **SF Mono Git Diff Card (HD)** | **SF Mono Syntax Code Card (HD)** |
+| **Inline Framed Code Box** | **60 Hz Smooth News Scrolling** | **Dithered Photo (Menu)** |
 |---|---|---|
-| ![Inline framed code box inside the full-screen scrolling thread](assets/screenshots/thread-inline-code.png) | ![Full-screen SF Mono git diff card](assets/screenshots/diff.png) | ![Full-screen SF Mono syntax-highlighted code card](assets/screenshots/code.png) |
-| **Inline Dithered Photo (HD)** | **Optical Data Table (HD)** | **60 Hz Smooth News Scrolling** |
-| ![Full-screen Atkinson-dithered inline photo](assets/screenshots/photo.png) | ![Optical data table card](assets/screenshots/table.png) | ![Smooth 60 Hz News-style thread scrolling](assets/screenshots/thread-scroll.gif) |
+| ![Inline framed code box inside the full-screen scrolling thread](assets/screenshots/thread-inline-code.png) | ![Smooth 60 Hz News-style thread scrolling](assets/screenshots/thread-scroll.gif) | ![Full-screen Atkinson-dithered photo viewer](assets/screenshots/photo.png) |
 
 ### Pinned list, approvals, questions, accounts, tasks & custom pages
 
@@ -96,7 +94,7 @@ T3 Code G2 works completely standalone, and automatically cooperates with **[Eve
 Tap, then hold, opens the glasses menu to switch pages; double tap returns to your start page (and exits from the root page).
 
 - **Pinned / Chats**: native smooth-scrolling lists sorted by urgency (`★` needs you, `▶` running, `●` new reply, `■` failed).
-- **Thread**: full-screen 60 Hz smooth News-style article reader starting at the latest reply, with inline framed code blocks, inline diffs, live tail-follow while generating, and model/Plan/PR badges. Tap to step through full-screen `544×208` HD cards (`SF Mono` code/diffs, dithered photos, optical tables), or toggle optional **Side preview** from the menu. Hold to record a voice reply; tap-then-hold for quick replies and thread controls (`Stop agent`, `Implement plan`, `Switch to Plan`, `Mark done`).
+- **Thread**: full-screen text-first reader that opens pinned to the bottom on the latest reply and stays stuck as new output streams in. Swipe up for 60 Hz News scrollback (with inline framed code blocks, inline diffs, and clean text bullets for tables); tap any time to jump back to the bottom and re-stick (or answer a pending question/approval). Attached photos/charts are available via **Menu → View photos**. Hold to record a voice reply; tap-then-hold for quick replies and thread controls (`Stop agent`, `Implement plan`, `Switch to Plan`, `Mark done`).
 - **Dashboard**: compact hero summary, what needs you (tap twice to approve, or open questions), running agents, host CPU/memory, today's spend, and jump to Usage.
 - **Usage**: concentric circular AI Usage Meter rings + 7-day daily spend bar graph, provider drill-down with per-account limits and reset credits, and top models.
 - **Tasks**: T3 scheduled tasks — tap twice to run now, or pause/resume from the menu.
@@ -104,8 +102,8 @@ Tap, then hold, opens the glasses menu to switch pages; double tap returns to yo
 
 | Gesture | List | Thread | Dashboard | Usage | Tasks | Your pages |
 |---|---|---|---|---|---|---|
-| Swipe | scroll list | smooth scroll / read back | pick a "needs you" line | pick a provider or account | pick a task | scroll; past end: next part |
-| Tap | open | answer question / inspect `[CODE]` `[DIFF]` `[IMG]` | twice: allow; question opens | open provider; twice: reset credit | twice: run now | back to top |
+| Swipe | scroll list | up: history scrollback · down: read | pick a "needs you" line | pick a provider or account | pick a task | scroll; past end: next part |
+| Tap | open | jump to bottom & stick (or answer question) | twice: allow; question opens | open provider; twice: reset credit | twice: run now | back to top |
 | Hold, release | jump to top | record & send voice | | | | record a change & send |
 | Tap, then hold | new page, switch pages | hands-free, quick replies, stop/plan/done | allow, deny, refresh, pages | refresh, pages | pause/resume, refresh, pages | hands-free, update, pages |
 | Double tap | start page, then exit | back | start page | back to overview, then start page | start page | start page |

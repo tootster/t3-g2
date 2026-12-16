@@ -354,25 +354,22 @@ export function formatG2Markdown(md: string, maxPx: number): string[] {
         break
       }
       case 'table': {
-        const rows = b.rows.map(r => r.map(c => inlineMarkdown(c, maxPx)))
-        const cols = Math.max(...rows.map(r => r.length))
-        const colW = Array.from({ length: cols }, (_, c) => Math.max(...rows.map(r => textWidth(r[c] ?? ''))))
-        const GAP = 16
-        const fits = colW.reduce((a, w) => a + w, 0) + GAP * (cols - 1) <= maxPx
-        if (fits) {
-          rows.forEach((r, rowIdx) => {
-            let line = ''
-            let x = 0
-            r.forEach((c, k) => { line += spaces(x - textWidth(line)) + c; x += colW[k] + GAP })
-            out.push(line.trimEnd())
-            if (rowIdx === 0 && rows.length > 1) {
-              const totalW = Math.min(maxPx, colW.reduce((a, w) => a + w, 0) + GAP * (cols - 1))
-              out.push('─'.repeat(Math.max(4, Math.floor(totalW / charWidth('─')))))
-            }
-          })
+        // Render markdown tables cleanly as readable plain text lines (no awkward padded ASCII columns).
+        const rows = b.rows.map(r => r.map(c => inlineMarkdown(c, maxPx))).filter(r => r.some(Boolean))
+        if (!rows.length) break
+        if (rows.length === 1) {
+          out.push(...wrapMeasured(rows[0].filter(Boolean).join(' · '), maxPx))
         } else {
           const [head, ...body] = rows
-          body.forEach(r => out.push(...wrapMeasured(r.map((c, k) => (k && head[k] ? `${head[k]}: ${c}` : c)).join(' · '), maxPx, '', '   ')))
+          for (const r of body) {
+            const lead = r[0] ?? ''
+            const rest = r.slice(1).map((c, k) => {
+              const label = head[k + 1]
+              return c ? (label ? `${label}: ${c}` : c) : ''
+            }).filter(Boolean).join(' · ')
+            const text = lead && rest ? `${lead} — ${rest}` : lead || rest
+            if (text) out.push(...wrapMeasured(text, maxPx, '• ', '  '))
+          }
         }
         break
       }

@@ -173,6 +173,15 @@ export function extractRichCards(
   return out
 }
 
+/** Extracts only actual visual media (photos & inline SVG charts) — no HD tables or code bitmaps. */
+export function extractMediaCards(
+  messages: ReadonlyArray<Pick<ThreadMessage, 'role' | 'text' | 'attachments'>>,
+): Array<Extract<RichCard, { kind: 'photo' | 'svg' }>> {
+  return extractRichCards(messages).filter(
+    (c): c is Extract<RichCard, { kind: 'photo' | 'svg' }> => c.kind === 'photo' || c.kind === 'svg',
+  )
+}
+
 /** First inline visual (photo or SVG chart) suitable for docking beside the News text card. */
 export function inlineVisualOf(cards: readonly RichCard[]): Extract<RichCard, { kind: 'photo' | 'svg' }> | null {
   for (const c of cards) {

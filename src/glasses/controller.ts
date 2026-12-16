@@ -25,7 +25,7 @@ import {
   type OpticalTile,
 } from './graphics'
 import {
-  extractRichCards, inlineVisualOf, renderCodeBoxCard, renderOpticalVisualCard, renderTableCard,
+  extractMediaCards, renderOpticalVisualCard,
   type RichCard,
 } from './richRender'
 import {
@@ -52,8 +52,6 @@ const RENDER_MS = 300
 const TYPE_TICK_MS = 160
 const LEVEL_SLOTS = 8
 const IMAGE_SETTLE_MS = 75
-const SPLIT_BODY_W = 326
-const SPLIT_TEXT_W = SPLIT_BODY_W - 44 // 282
 
 /** Items in the glasses' own menu (tap, then long press). */
 const MENU_CANCEL_SEND = 1
@@ -77,7 +75,6 @@ const MENU_PAGE = 20
 const MENU_QUICK = 40
 const MENU_TOGGLE_PLAN = 50
 const MENU_SETTLE = 51
-const MENU_SPLIT_VIEW = 52
 const ALERT_MS = 8_000
 const ROWS_TOTAL = 10
 const PAGE_ROWS = ROWS_TOTAL - 2
@@ -187,11 +184,9 @@ export class GlassesController {
   private followTail = false
   private revealChars = 0
   private typeTimer: ReturnType<typeof setInterval> | undefined
-  private finishFollowTimer: ReturnType<typeof setTimeout> | undefined
   /** Full-Screen HD optical deck (photos, separate-font monospace code boxes, diffs, tables). */
-  private richCards: RichCard[] = []
+  private richCards: Array<Extract<RichCard, { kind: 'photo' | 'svg' }>> = []
   private richIndex = 0
-  private splitView = false
   private stopRequested = false
   private recorder: Recorder
   private sending: 'transcribing' | 'sending' | null = null
@@ -1036,8 +1031,6 @@ export class GlassesController {
   private stopTypewriter() {
     clearInterval(this.typeTimer)
     this.typeTimer = undefined
-    clearTimeout(this.finishFollowTimer)
-    this.finishFollowTimer = undefined
   }
 
   private closeThreadStream() {
@@ -1060,30 +1053,39 @@ export class GlassesController {
     this.article = null
     this.richCards = []
     this.richIndex = 0
-    this.followTail = Boolean(opts.follow)
-    this.revealChars = 0
-    this.splitView = false
+    // Always open pinned to the bottom of the thread so you immediately see the latest reply.
+    this.followTail = true
+    this.revealChars = opts.follow ? 0 : Number.MAX_SAFE_INTEGER
     this.stopRequested = false
     this.notice = ''
     this.markSeen(thread)
     machine.markVisited(thread.id)
+    let firstSnap = true
     this.openThread = machine.openThread(thread.id, live => {
       this.live = live
       if (this.screen === 'answer' && this.answer && !this.sending && !live.requests.some(r => r.requestId === this.answer!.request.requestId)) {
         void this.closeAnswer('Answered somewhere else.')
         return
       }
-      // Auto-enter live tail-follow when opening a thread whose latest reply is actively streaming.
       const last = live.messages.at(-1)
-      if (this.screen === 'thread' && !this.article && !this.followTail && last?.role === 'assistant' && last.streaming) {
-        this.followTail = true
-        this.revealChars = Math.max(0, last.text.length - 48)
+      if (firstSnap) {
+        firstSnap = false
+        if (opts.follow || last?.streaming) {
+          this.revealChars = opts.follow ? 0 : Math.max(0, (last?.text.trim().length ?? 0) - 48)
+        } else {
+          this.revealChars = Number.MAX_SAFE_INTEGER
+        }
+      } else if (this.followTail) {
+        const len = this.latestReplyText().length
+        if (this.revealChars > len) this.revealChars = len
       }
       if (this.current) this.markSeen(this.machineOf(this.current)?.thread(this.current.id) ?? this.current)
-      if (this.followTail && this.screen === 'thread') this.ensureTypewriter()
+      if (this.followTail && this.screen === 'thread' && (isBusy(this.current?.status ?? 'idle') || last?.streaming || this.revealChars < this.latestReplyText().length)) {
+        this.ensureTypewriter()
+      }
       this.scheduleRender()
     })
-    if (this.followTail) this.ensureTypewriter()
+    if (opts.follow || isBusy(thread.status)) this.ensureTypewriter()
     await this.renderThread()
   }
 
@@ -1102,13 +1104,8 @@ export class GlassesController {
   }
 
   private latestReplyText(): string {
-    const visible = this.live.messages.filter(m => (m.role === 'user' || m.role === 'assistant') && m.text.trim())
-    if (!visible.length) return ''
-    let start = visible.length - 1
-    while (start > 0 && visible[start].role !== 'user') start--
-    const slice = visible.slice(start)
-    const replies = slice[0]?.role === 'user' ? slice.slice(1) : slice
-    return replies.map(r => r.text.trim()).filter(Boolean).join('\n\n')
+    const lastAssistant = this.live.messages.findLast(m => m.role === 'assistant' && m.text.trim())
+    return lastAssistant?.text.trim() ?? ''
   }
 
   private ensureTypewriter() {
@@ -1134,16 +1131,11 @@ export class GlassesController {
       }
       const busy = isBusy(this.current.status)
       const streaming = Boolean(this.live.messages.at(-1)?.streaming)
-      if (!busy && !streaming && total > 0 && !this.finishFollowTimer) {
-        // Generation finished & all characters revealed: settle smoothly into full 60Hz News reader.
-        this.finishFollowTimer = setTimeout(() => {
-          this.finishFollowTimer = undefined
-          if (!this.followTail || this.screen !== 'thread') return
-          this.followTail = false
-          this.stopTypewriter()
-          this.article = null
-          void this.renderThread()
-        }, 550)
+      if (!busy && !streaming) {
+        // Stay cleanly pinned to the bottom once finished (just stop the timer & hide the blinking cursor).
+        this.revealChars = Number.MAX_SAFE_INTEGER
+        this.stopTypewriter()
+        void this.renderThread()
       }
     }, TYPE_TICK_MS)
   }
@@ -1154,17 +1146,6 @@ export class GlassesController {
     return request.kind === 'question'
       ? `${request.questions.length > 1 ? `${request.questions.length} questions` : 'a question'} for you`
       : request.what.replace(/\?$/, '')
-  }
-
-  private richDeckSummary(cards: readonly RichCard[]): string {
-    const photos = cards.filter(c => c.kind === 'photo' || c.kind === 'svg').length
-    const codes = cards.filter(c => c.kind === 'code').length
-    const tables = cards.filter(c => c.kind === 'table').length
-    const parts: string[] = []
-    if (photos) parts.push(`${photos} pic`)
-    if (codes) parts.push(`${codes} code`)
-    if (tables) parts.push(`${tables} tbl`)
-    return parts.join(' · ')
   }
 
   private statusRow(busy: boolean): { text: string; brightness: number } {
@@ -1181,27 +1162,23 @@ export class GlassesController {
     if (asked) return { text: `★ ${asked} · tap to answer`, brightness: BRIGHT }
     const model = this.current?.modelLabel ? `${this.current.modelLabel} · ` : ''
     if (this.followTail) {
-      const step = currentStep(this.live)
-      const active = step ? step.label : 'streaming…'
-      return { text: `${spinner(this.tick)} ${active} · swipe up: read`, brightness: BRIGHT }
+      if (busy) {
+        const step = currentStep(this.live)
+        const active = step ? step.label : 'streaming…'
+        return { text: `${spinner(this.tick)} ${active} · swipe up: history`, brightness: BRIGHT }
+      }
+      return { text: `${model}bottom · swipe up: history · hold: reply`, brightness: DIM }
     }
     if (this.article && this.liveSignature() !== this.article.seen) {
-      return { text: busy ? '● Live · tap: follow bottom' : '● New reply · tap to view', brightness: BRIGHT }
+      return { text: busy ? '● Live · tap: bottom' : '● New reply · tap: bottom', brightness: BRIGHT }
     }
     if (busy && this.current) {
       const step = currentStep(this.live)
       if (this.current.needsInput) return { text: '★ waiting for you in T3', brightness: BRIGHT }
-      const suffix = this.richCards.length ? ' · tap: HD view' : ''
-      return { text: `${spinner(this.tick)} ${step ? step.label : 'working…'}${suffix}`, brightness: BRIGHT }
+      return { text: `${spinner(this.tick)} ${step ? step.label : 'working…'} · tap: bottom`, brightness: BRIGHT }
     }
     const part = this.article && this.article.chunks.length > 1 ? `p${this.article.at + 1}/${this.article.chunks.length} · ` : ''
-    if (this.richCards.length) {
-      const hasPhoto = this.richCards.some(c => c.kind === 'photo' || c.kind === 'svg')
-      const hasCode = this.richCards.some(c => c.kind === 'code')
-      const label = hasPhoto && hasCode ? 'HD media' : hasPhoto ? 'HD photo' : hasCode ? 'HD code' : 'HD table'
-      return { text: `${model}${part}tap: ${label} · hold: reply`, brightness: DIM }
-    }
-    return { text: `${model}${part}hold: reply · 2×tap: back`, brightness: DIM }
+    return { text: `${model}${part}tap: bottom · hold: reply`, brightness: DIM }
   }
 
   private liveSignature(): string {
@@ -1243,12 +1220,12 @@ export class GlassesController {
   }
 
   /**
-   * Flagship Thread Reader:
-   * - Actively streaming / newly launched threads -> Live Tail-Follow + Smooth Typewriter Mode pinned
-   *   to the bottom of the rounded card so new lines roll up cleanly in real time.
-   * - Finished / paused threads -> Even News 60Hz smooth-scrolling rounded card with model badge,
-   *   framed rounded code boxes, callouts, tables, AND automatic inline Atkinson-dithered photo/chart
-   *   docking whenever the reply carries visual media.
+   * Full-Screen Text Thread Reader:
+   * - Opens pinned to the bottom (`followTail = true`) so you immediately see the latest reply
+   *   and stay stuck to the bottom as new messages stream in.
+   * - Swipe up detaches into 60Hz smooth News scrollback (newest message first, clean plain text).
+   * - Tap snaps straight back to the bottom and sticks there.
+   * - Any attached photos/charts remain available cleanly via Menu -> View photos.
    */
   private renderThread() {
     if (!this.current) return
@@ -1258,27 +1235,7 @@ export class GlassesController {
     const loading = !this.live.sequence && !this.live.messages.length
     const metaLine = threadMetaLine(thread)
 
-    this.richCards = loading ? [] : extractRichCards(this.live.messages, this.live.diffs ?? [])
-    const inlineVis = !this.followTail && !loading ? inlineVisualOf(this.richCards) : null
-    const inlineTiles = this.splitView && inlineVis
-      ? this.heroTiles(`inline:${keyOf(thread)}`, `inline:${inlineVis.id}:${this.richCards.length}`, async () => {
-        const src = await this.resolveVisualSrc(inlineVis)
-        if (!src) return []
-        return renderOpticalVisualCard({
-          mode: 'inline',
-          kind: inlineVis.kind,
-          src,
-          title: inlineVis.title,
-          badge: this.richCards.length > 1 ? `1/${this.richCards.length}` : 'HD',
-        })
-      })
-      : []
-
-    const hasInline = this.splitView && inlineTiles.length > 0 && !this.followTail
-    const bodyW = hasInline ? SPLIT_BODY_W : CONTENT_W
-    const textW = hasInline ? SPLIT_TEXT_W : SCROLL_TEXT_W
-    // Avoid duplicating the model name inside the scrolling body when the split Model Card already displays it.
-    const bodyMeta = hasInline ? '' : metaLine
+    this.richCards = loading ? [] : extractMediaCards(this.live.messages)
     const extras = {
       plan: this.live.plan,
       diffs: this.live.diffs,
@@ -1288,22 +1245,23 @@ export class GlassesController {
 
     let bodyText: string
     if (loading) {
-      bodyText = bodyMeta ? `${bodyMeta.toUpperCase()}\n\nLoading thread…` : 'Loading thread…'
+      bodyText = metaLine ? `${metaLine.toUpperCase()}\n\nLoading thread…` : 'Loading thread…'
     } else if (this.followTail) {
+      const streaming = busy || Boolean(this.live.messages.at(-1)?.streaming) || this.revealChars < this.latestReplyText().length
       const tail = tailFollowText(
         this.live.messages, SCROLL_TEXT_W, this.revealChars, metaLine, this.senderName, 7,
-        this.tick % 2 === 0 || this.revealChars < this.latestReplyText().length,
-        this.live.reasoning,
+        streaming && (this.tick % 2 === 0 || this.revealChars < this.latestReplyText().length),
+        busy ? this.live.reasoning : null,
       )
       bodyText = tail.text
-      this.ensureTypewriter()
+      if (streaming) this.ensureTypewriter()
     } else {
-      if (!this.article || this.article.widthPx !== textW) {
-        const chunks = articleChunks(this.live.messages, textW, this.senderName, !busy, bodyMeta, extras)
-        this.article = { chunks: chunks.length ? chunks : ['No messages yet. Hold the touchpad to speak.'], at: 0, seen: sig, finished: !busy, widthPx: textW }
+      if (!this.article || this.article.widthPx !== SCROLL_TEXT_W) {
+        const chunks = articleChunks(this.live.messages, SCROLL_TEXT_W, this.senderName, !busy, metaLine, extras)
+        this.article = { chunks: chunks.length ? chunks : ['No messages yet. Hold the touchpad to speak.'], at: 0, seen: sig, finished: !busy, widthPx: SCROLL_TEXT_W }
       } else if (this.article.at === 0 && !busy && !this.article.finished && sig !== this.article.seen) {
-        const chunks = articleChunks(this.live.messages, textW, this.senderName, true, bodyMeta, extras)
-        if (chunks.length) this.article = { chunks, at: 0, seen: sig, finished: true, widthPx: textW }
+        const chunks = articleChunks(this.live.messages, SCROLL_TEXT_W, this.senderName, true, metaLine, extras)
+        if (chunks.length) this.article = { chunks, at: 0, seen: sig, finished: true, widthPx: SCROLL_TEXT_W }
       }
       bodyText = this.article.chunks[this.article.at] ?? 'No messages yet.'
     }
@@ -1312,47 +1270,39 @@ export class GlassesController {
     if (!busy) this.stopRequested = false
     const inPlan = thread.interactionMode === 'plan'
     const extraMenu: Array<[number, string]> = [
+      ...(!this.followTail ? [[MENU_FOLLOW_TAIL, 'Jump to bottom'] as [number, string]] : []),
       ...(busy ? [[MENU_STOP_TURN, this.stopRequested ? 'Force stop' : 'Stop agent'] as [number, string]] : []),
       ...(!busy && this.live.plan?.planId ? [[MENU_IMPLEMENT_PLAN, 'Implement plan'] as [number, string]] : []),
-      ...(this.richCards.length ? [[MENU_RICH_VIEW, 'HD code & media'] as [number, string]] : []),
-      ...(inlineVis ? [[MENU_SPLIT_VIEW, this.splitView ? 'Full-screen text' : 'Side preview'] as [number, string]] : []),
-      ...(busy && !this.followTail ? [[MENU_FOLLOW_TAIL, 'Follow live bottom'] as [number, string]] : []),
+      ...(this.richCards.length ? [[MENU_RICH_VIEW, this.richCards.length === 1 ? 'View photo' : `View photos (${this.richCards.length})`] as [number, string]] : []),
       [MENU_TOGGLE_PLAN, inPlan ? 'Exit Plan mode' : 'Switch to Plan'],
       ...(!busy ? [[MENU_SETTLE, 'Mark done'] as [number, string]] : []),
     ]
 
-    // When an inline photo/chart is docked top-right (208x144), place a sleek Model & Media pill card right underneath it.
-    const infoLine1 = [thread.modelLabel || thread.project || 'T3 Code', thread.prBadge ?? ''].filter(Boolean).join(' · ')
-    const infoCard: Box[] = hasInline ? [{
-      slot: 'prompt',
-      x: 352,
-      y: 186,
-      w: 208,
-      h: 68,
-      text: [
-        fitWidth(infoLine1.toUpperCase(), 192),
-        fitWidth(this.richDeckSummary(this.richCards) || 'tap: HD zoom', 192),
-      ].join('\n'),
-      brightness: MID,
-      borderWidth: 1,
-      borderColor: 4,
-      borderRadius: 8,
-      paddingLength: 6,
-    }] : []
-
-    return this.draw(`thread:${keyOf(thread)}:${hasInline ? 'split' : 'full'}:${this.followTail ? 'live' : 'read'}`, [
+    return this.draw(`thread:${keyOf(thread)}:full:${this.followTail ? 'live' : 'read'}`, [
       ...this.threadHead(thread),
       {
-        slot: 'body', x: MARGIN_X, y: 36, w: bodyW, h: 218, text: bodyText, brightness: MID,
+        slot: 'body', x: MARGIN_X, y: 36, w: CONTENT_W, h: 218, text: bodyText, brightness: MID,
         borderWidth: 1, borderColor: 5, borderRadius: 8, paddingLength: 10,
       },
-      ...infoCard,
       { slot: 'status', x: MARGIN_X, y: 257, w: CONTENT_W, h: 28, text: clipWidth(status.text, CONTENT_W - 4), brightness: status.brightness },
     ], {
       menu: [...extraMenu, ...this.voiceMenu(), ...this.alertMenu(), ...this.quickMenu()],
-      images: hasInline ? inlineTiles : undefined,
       capture: 'body',
     })
+  }
+
+  /** Jumps straight to the bottom of the current thread and sticks there as new replies arrive. */
+  private jumpToBottom() {
+    if (!this.current) return
+    const busy = isBusy(this.current.status)
+    this.followTail = true
+    this.article = null
+    this.revealChars = Number.MAX_SAFE_INTEGER
+    this.clearNotice()
+    if (busy || this.live.messages.at(-1)?.streaming) this.ensureTypewriter()
+    else this.stopTypewriter()
+    this.rewrite('body')
+    void this.renderThread()
   }
 
   private turnArticle(older: boolean) {
@@ -1373,25 +1323,6 @@ export class GlassesController {
       return
     }
     this.article.at = next
-    this.rewrite('body')
-    void this.renderThread()
-  }
-
-  private refreshArticleToLatest() {
-    if (!this.current) return
-    const busy = isBusy(this.current.status)
-    if (busy) {
-      this.followTail = true
-      this.revealChars = Math.max(0, this.latestReplyText().length - 64)
-      this.ensureTypewriter()
-      void this.renderThread()
-      return
-    }
-    const metaLine = threadMetaLine(this.current)
-    const widthPx = this.article?.widthPx ?? SCROLL_TEXT_W
-    const extras = { plan: this.live.plan, diffs: this.live.diffs, todos: this.live.todos, errorNotice: this.live.errorNotice }
-    const chunks = articleChunks(this.live.messages, widthPx, this.senderName, !busy, metaLine, extras)
-    this.article = { chunks: chunks.length ? chunks : ['No messages yet.'], at: 0, seen: this.liveSignature(), finished: !busy, widthPx }
     this.rewrite('body')
     void this.renderThread()
   }
@@ -1459,8 +1390,8 @@ export class GlassesController {
 
   private openRich(index = 0) {
     if (!this.current) return
-    if (!this.richCards.length) this.richCards = extractRichCards(this.live.messages, this.live.diffs ?? [])
-    if (!this.richCards.length) return void this.showNotice('No code boxes or photos in this thread.', 2500)
+    if (!this.richCards.length) this.richCards = extractMediaCards(this.live.messages)
+    if (!this.richCards.length) return void this.showNotice('No photos in this thread.', 2500)
     this.stopTypewriter()
     this.richIndex = Math.max(0, Math.min(index, this.richCards.length - 1))
     this.screen = 'rich'
@@ -1490,20 +1421,12 @@ export class GlassesController {
     const deckLabel = `${idx + 1}/${total}`
 
     const tiles = this.heroTiles(`rich:${keyOf(thread)}`, `rich:${card.id}:${deckLabel}`, async () => {
-      if (card.kind === 'code') return renderCodeBoxCard(card, deckLabel)
-      if (card.kind === 'table') return renderTableCard(card, deckLabel)
       const src = await this.resolveVisualSrc(card)
       if (!src) return []
       return renderOpticalVisualCard({ mode: 'full', kind: card.kind, src, title: card.title, badge: deckLabel })
     })
 
-    const kindLabel = card.kind === 'code'
-      ? `Code · ${card.lang.toUpperCase()}`
-      : card.kind === 'photo'
-        ? 'Photo'
-        : card.kind === 'svg'
-          ? 'Chart'
-          : 'Table'
+    const kindLabel = card.kind === 'photo' ? 'Photo' : 'Chart'
     const sideText = [thread.modelLabel, deckLabel].filter(Boolean).join(' · ')
     const sideW = Math.max(150, textWidth(sideText) + 24)
     const headText = card.title.toLowerCase() === kindLabel.toLowerCase()
@@ -1989,16 +1912,8 @@ export class GlassesController {
         void this.decideDashboard(item === MENU_ALLOW ? 'allow' : 'deny')
       } else if (item === MENU_RICH_VIEW) {
         this.openRich(0)
-      } else if (item === MENU_SPLIT_VIEW) {
-        this.splitView = !this.splitView
-        this.article = null
-        this.rewrite('body')
-        void this.renderThread()
       } else if (item === MENU_FOLLOW_TAIL) {
-        this.followTail = true
-        this.revealChars = Math.max(0, this.latestReplyText().length - 64)
-        this.ensureTypewriter()
-        void this.renderThread()
+        this.jumpToBottom()
       } else if (item === MENU_STOP_TURN) {
         void this.stopCurrentTurn()
       } else if (item === MENU_IMPLEMENT_PLAN) {
@@ -2096,16 +2011,7 @@ export class GlassesController {
         this.stepRich(1)
       } else if (this.screen === 'thread') {
         if (this.live.requests[0]) void this.openAnswer(this.live.requests[0])
-        else if (this.followTail) {
-          this.followTail = false
-          this.stopTypewriter()
-          this.article = null
-          void this.renderThread()
-        } else if (this.article && (this.article.at > 0 || this.liveSignature() !== this.article.seen)) {
-          this.refreshArticleToLatest()
-        } else if (this.richCards.length) {
-          this.openRich(0)
-        }
+        else this.jumpToBottom()
       }
       return
     }

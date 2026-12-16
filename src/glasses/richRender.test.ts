@@ -1,7 +1,27 @@
 import { describe, expect, it } from 'vitest'
-import { atkinsonDitherOptical, extractRichCards, inlineVisualOf, tokenizeCodeLine } from './richRender'
+import { atkinsonDitherOptical, extractMediaCards, extractRichCards, inlineVisualOf, tokenizeCodeLine } from './richRender'
 
 describe('richRender optical media & monospace code engine', () => {
+  it('extractMediaCards returns only actual photos and SVGs — never HD tables or code bitmaps', () => {
+    const media = extractMediaCards([
+      {
+        role: 'user',
+        text: 'Check this screenshot please',
+        attachments: [{ type: 'image', id: 'att-1', name: 'IMG_1160.PNG', mimeType: 'image/png' }],
+      },
+      {
+        role: 'assistant',
+        text: [
+          '```ts\nconst x = 1\n```',
+          '| A | B |\n|---|---|\n| 1 | 2 |',
+          '![Trace](https://example.com/trace.png)',
+        ].join('\n\n'),
+      },
+    ])
+    expect(media.map(c => c.kind)).toEqual(['photo', 'photo'])
+    expect(media.map(c => c.title)).toEqual(['Trace', 'IMG_1160.PNG'])
+  })
+
   it('extracts image attachments, markdown images, inline SVGs, paginated code blocks, and tables newest-first', () => {
     const longCode = Array.from({ length: 12 }, (_, i) => `const line${i + 1} = ${i + 1}`).join('\n')
     const cards = extractRichCards([

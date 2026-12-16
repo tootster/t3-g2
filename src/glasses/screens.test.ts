@@ -196,6 +196,27 @@ describe('reading back', () => {
     expect(diffAt).toBeGreaterThan(codeAt)
     expect(planAt).toBeGreaterThan(diffAt)
   })
+  it('shows the newest reply first even when a long turn has many assistant updates', () => {
+    const lines = historyLines([
+      msg('user', 'Run overnight job'),
+      msg('assistant', 'Step 1 from 16 hours ago'),
+      msg('assistant', 'Step 2 from 8 hours ago'),
+      msg('assistant', 'Final answer right now'),
+    ])
+    const finalAt = lines.findIndex(l => l.includes('Final answer right now'))
+    const oldAt = lines.findIndex(l => l.includes('Step 1 from 16 hours ago'))
+    expect(finalAt).toBeGreaterThan(-1)
+    expect(oldAt).toBeGreaterThan(finalAt)
+  })
+  it('keeps long finished threads pinned cleanly to the bottom without a blinking cursor', () => {
+    const msgs = Array.from({ length: 12 }, (_, i) =>
+      i % 2 === 0 ? msg('user', `Ask ${i}`) : msg('assistant', `Answer ${i}\n\nLine A of ${i}\nLine B of ${i}`),
+    )
+    const tail = tailFollowText(msgs, 500, Number.MAX_SAFE_INTEGER, 'Opus 5.5', undefined, 7, false)
+    expect(tail.text).toContain('Line B of 11')
+    expect(tail.text).not.toContain('Ask 0')
+    expect(tail.text).not.toContain('┃')
+  })
   it('shows other agents\' messages wrapped cleanly', () => {
     const long = 'word '.repeat(60)
     const lines = historyLines([{ ...msg('user', long), createdBy: 'agent', senderThreadId: 't9' }], 400, () => 'Gate')
